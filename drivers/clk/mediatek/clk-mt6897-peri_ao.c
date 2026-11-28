@@ -15,6 +15,12 @@
 #include "clk-gate.h"
 #include "clk-mtk.h"
 
+static const struct mtk_gate_regs peri_ao1_cg_regs = {
+	.set_ofs = 0x2c,
+	.clr_ofs = 0x30,
+	.sta_ofs = 0x14,
+};
+
 static const struct mtk_gate_regs peri_ao2_cg_regs = {
 	.set_ofs = 0x34,
 	.clr_ofs = 0x38,
@@ -31,6 +37,12 @@ static const struct mtk_gate_regs peri_ao2_cg_regs = {
 	}
 
 static const struct mtk_gate peri_ao_clks[] = {
+	GATE_MTK(CLK_PERI_AO_MSDC1, "peri_ao_msdc1", "msdc30_1",
+		 &peri_ao1_cg_regs, 10, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(CLK_PERI_AO_MSDC1_FCLK, "peri_ao_msdc1_fclk", "peri_faxi",
+		 &peri_ao1_cg_regs, 11, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(CLK_PERI_AO_MSDC1_HCLK, "peri_ao_msdc1_hclk", "peri_faxi",
+		 &peri_ao1_cg_regs, 12, &mtk_clk_gate_ops_setclr),
 	/* PERI_AO2 */
 	GATE_PERI_AO2(CLK_PERI_AO_AUDIO_SLV_CK, "peri_ao_audio_slv_ck", "peri_faxi", 0),
 	GATE_PERI_AO2(CLK_PERI_AO_AUDIO_MST_CK, "peri_ao_audio_mst_ck", "peri_faxi", 1),

@@ -45,6 +45,7 @@
 #define CLK_CFG_13		0x00e0
 #define CLK_CFG_13_SET		0x00e4
 #define CLK_CFG_13_CLR		0x00e8
+#define TOP_MUX_MSDC30_1_SHIFT		24
 #define TOP_MUX_AUD_INTBUS_SHIFT		26
 #define TOP_MUX_AUD_ENGEN1_SHIFT		9
 #define TOP_MUX_AUD_ENGEN2_SHIFT		10
@@ -85,6 +86,16 @@ static const struct mtk_fixed_factor top_divs[] = {
 	FACTOR(CLK_TOP_APLL2_D2, "apll2_d2", "apll2", 1, 2),
 	FACTOR(CLK_TOP_APLL2_D4, "apll2_d4", "apll2", 1, 4),
 	FACTOR(CLK_TOP_APLL2_D8, "apll2_d8", "apll2", 1, 8),
+	FACTOR(CLK_TOP_MSDCPLL_D2, "msdcpll_d2", "msdcpll", 1, 2),
+	FACTOR(CLK_TOP_UNIVPLL_D6_D4, "univpll_d6_d4", "univpll_d6_d2", 1, 2),
+};
+
+static const char * const msdc30_1_parents[] = {
+	"clk26m",
+	"univpll_d6_d2",
+	"mainpll_d6_d2",
+	"univpll_d6_d4",
+	"msdcpll_d2"
 };
 
 static const char * const aud_intbus_parents[] = {
@@ -179,6 +190,10 @@ static const struct mtk_mux top_muxes[] = {
 		mmup_parents, CLK_CFG_20, CLK_CFG_20_SET,
 		CLK_CFG_20_CLR, 8, 3,
 		15, CLK_CFG_UPDATE2, TOP_MUX_MMUP_SHIFT),
+	MUX_GATE_CLR_SET_UPD(CLK_TOP_MSDC30_1, "msdc30_1",
+		msdc30_1_parents, CLK_CFG_6, CLK_CFG_6_SET,
+		CLK_CFG_6_CLR, 0, 3,
+		7, CLK_CFG_UPDATE, TOP_MUX_MSDC30_1_SHIFT),
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_AUD_INTBUS, "aud_intbus",
 		aud_intbus_parents, CLK_CFG_6, CLK_CFG_6_SET,
 		CLK_CFG_6_CLR, 16, 2,
