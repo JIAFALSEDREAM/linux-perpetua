@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/usb/parade,ps5170.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Parade PS5170 USB Type-C redriver
+
+maintainers:
+  - Codex <codex@localhost>
+
+properties:
+  compatible:
+    const: parade,ps5170
+
+  reg:
+    maxItems: 1
+
+  enable-gpios:
+    maxItems: 1
+
+  mediatek,vs-voter:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    description: Optional VS rail vote for boards powered by a MediaTek SPMI PMIC.
+    items:
+      - items:
+          - description: SPMI PMIC phandle
+          - description: Vote register offset, followed by write-one set and clear registers
+          - description: Bit mask for this redriver's vote
+
+  orientation-switch: true
+
+  port:
+    $ref: /schemas/graph.yaml#/properties/port
+    description: Connection to the USB Type-C connector.
+
+required:
+  - compatible
+  - reg
+  - enable-gpios
+  - orientation-switch
+  - port
+
+additionalProperties: false
+...
