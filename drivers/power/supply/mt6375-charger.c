@@ -1335,7 +1335,7 @@ static bool mt6375_dc_want(struct mt6375_chg *chg,
 		if (!power_supply_get_property(chg->pump, POWER_SUPPLY_PROP_HEALTH, &health)) {
 			if (health.intval == POWER_SUPPLY_HEALTH_GOOD)
 				chg->dc_done = true;
-			if (health.intval == POWER_SUPPLY_HEALTH_UNKNOWN)
+			if (health.intval == POWER_SUPPLY_HEALTH_UNKNOWN && chg->dc_attempts)
 				chg->dc_attempts--;
 		}
 	}
