@@ -349,6 +349,7 @@
 			monitored-battery = <&battery>;
 			mediatek,fuel-gauge = <&battery_gauge>;
 			mediatek,usb-port = <&mt6375_tcpc>;
+			mediatek,charge-pump = <&charge_pump>;
 			io-channels = <&usb_conn_ntc>;
 			io-channel-names = "connector";
 		};
@@ -363,7 +364,8 @@
 				data-role = "device";
 				power-role = "sink";
 				sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)
-					     PDO_FIXED(9000, 2000, 0)>;
+					     PDO_FIXED(9000, 2000, 0)
+					     PDO_PPS_APDO(5000, 10400, 3000)>;
 				op-sink-microwatt = <2500000>;
 			};
 		};
@@ -388,6 +390,8 @@
 			reg = <0x65>;
 			unisemi,vac-ovp-microvolt = <12000000>;
 			unisemi,vbus-ovp-microvolt = <11000000>;
+			unisemi,usb-port = <&mt6375_tcpc>;
+			unisemi,fuel-gauge = <&battery_gauge>;
 		};
 	};
 
