@@ -371,6 +371,29 @@ static const struct nt36532_mode tianma_mode_120hz = {
 	.rate_ctrl = { 0x91, 0x40 },
 };
 
+/* The 60 and 30 Hz modes extend the 120 Hz mode's vertical front porch. */
+static const struct nt36532_mode tianma_mode_60hz = {
+	.mode = {
+		DRM_MODE("2944x1840", DRM_MODE_TYPE_DRIVER,
+			 770472, 2944, 2944 + 90, 2944 + 90 + 10, 2944 + 90 + 10 + 88, 0,
+			 1840, 1840 + 2076, 1840 + 2076 + 2, 1840 + 2076 + 2 + 182, 0, 0),
+		.width_mm = 274,
+		.height_mm = 171,
+	},
+	.rate_ctrl = { 0x91, 0x40 },
+};
+
+static const struct nt36532_mode tianma_mode_30hz = {
+	.mode = {
+		DRM_MODE("2944x1840", DRM_MODE_TYPE_DRIVER,
+			 770472, 2944, 2944 + 90, 2944 + 90 + 10, 2944 + 90 + 10 + 88, 0,
+			 1840, 1840 + 6176, 1840 + 6176 + 2, 1840 + 6176 + 2 + 182, 0, 0),
+		.width_mm = 274,
+		.height_mm = 171,
+	},
+	.rate_ctrl = { 0x91, 0x40 },
+};
+
 static const struct nt36532_mode *const tb373fu_tianma_modes[] = {
 	&tianma_mode_144hz,
 };
@@ -379,6 +402,8 @@ static const struct nt36532_mode *const tb373fu_tianma_modes[] = {
 static const struct nt36532_mode *const tb375fc_tianma_modes[] = {
 	&tianma_mode_120hz,
 	&tianma_mode_144hz,
+	&tianma_mode_60hz,
+	&tianma_mode_30hz,
 };
 
 static const struct nt36532_desc tb373fu_tianma = {
