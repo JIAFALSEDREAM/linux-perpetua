@@ -1,0 +1,8 @@
+ad028e49254bc4551a13f08fe7904c63d02ba650d77be8ae15bb3b0a0ad94a6f  bluez-5.85.tar.xz
+f93802235c344a1eeb43125bd7a995f49bd99cc10aca14a4cc79740a22de4909  alpine-verified-patches/001-bcm43xx-Add-bcm43xx-3wire-variant.patch
+e872945550cee1913067c678714a2813c19696a8cc66078780e098af4dbd1bce  alpine-verified-patches/002-bcm43xx-The-UART-speed-must-be-reset-after-the-firmw.patch
+166b45e8cbfe347d8ccea835274cbbd75bb53989b81121effa0bb8ff49921996  alpine-verified-patches/003-Increase-firmware-load-timeout-to-30s.patch
+e25550a7eebe79914ec5f68467b581b00674bc0d3aabdb764b237b4dcf9472a2  alpine-verified-patches/004-Move-the-43xx-firmware-into-lib-firmware.patch
+c10ecf73702443cda83233a59a9610f0ea13b995589964a2eac40c735f8bcc92  alpine-verified-patches/005-hostname-Use-phone-class-for-handhelds.patch
+a5d4293afd399f78d0c5903e7c1aafad8edcac458a3115ebb14ace9cf2310815  alpine-verified-patches/fix-endianness.patch
+7d66fff8af543a290a90cd359e951e4345a4920b9a78193ca192ee0a16a44ccc  alpine-verified-patches/test-mesh-crypto.patch
