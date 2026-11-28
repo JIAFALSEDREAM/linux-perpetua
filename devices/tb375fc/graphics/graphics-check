@@ -89,9 +89,11 @@ if [ -n "$rounds" ]; then
     test "$controller" = 11201000.usb
     test -z "$(cat "$rtc/wakealarm")"
     sleep_mode=$(sed -n 's/.*\[\([^]]*\)\].*/\1/p' /sys/power/mem_sleep)
-    suspend_test=$(sed -n 's/.*\[\([^]]*\)\].*/\1/p' /sys/power/pm_test)
     echo s2idle > /sys/power/mem_sleep
-    echo none > /sys/power/pm_test
+    if [ -e /sys/power/pm_test ]; then
+        suspend_test=$(sed -n 's/.*\[\([^]]*\)\].*/\1/p' /sys/power/pm_test)
+        echo none > /sys/power/pm_test
+    fi
 fi
 rtc_irq_count() {
     awk '/rtc@580$/ {
