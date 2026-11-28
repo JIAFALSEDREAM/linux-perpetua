@@ -149,6 +149,18 @@
 #define MT6375_CHG_CONN_COOL_MC		65000
 #define MT6375_CHG_CONN_OPEN_MC		-40000
 
+#define MT6375_DC_INPUT_UA		200000
+#define MT6375_DC_POLL_MS		1000
+#define MT6375_DC_RETRY_MS		60000
+#define MT6375_DC_DETACH_MS		3000
+#define MT6375_DC_MAX_ATTEMPTS		3
+#define MT6375_DC_SESSION_MS		(8 * 60 * 60 * 1000)
+
+enum mt6375_chg_irq_event {
+	MT6375_CHG_IRQ_VBUS_OV,
+	MT6375_CHG_IRQ_TIMEOUT,
+};
+
 enum mt6375_chg_field {
 	F_CHG_EN, F_BUCK_EN, F_HZ, F_IAICR, F_ILIM_EN, F_VMIVR, F_CV, F_VREC,
 	F_CC, F_CHG_TMR, F_CHG_TMR_EN, F_EOC_RST, F_TE, F_IEOC, F_BLEED_DIS_EN,
@@ -210,6 +222,8 @@ struct mt6375_chg_reading {
 	int temp;
 	int vbat_uv;
 	int port_ua;
+	int port_online;
+	bool port_pps;
 	int conn_err;
 	int conn_temp;
 };
@@ -231,9 +245,12 @@ struct mt6375_chg {
 	int temp_cold;
 	int temp_hot;
 	struct iio_channel *connector_temp;
+	struct power_supply *pump;
+	struct power_supply *dc_port;
 
 	struct delayed_work work;
 	struct notifier_block port_nb;
+	unsigned long irq_events;
 	struct mutex lock;		/* the fields below */
 	bool taken_over;
 	bool boost;			/* the boost parameters may be set */
@@ -255,6 +272,15 @@ struct mt6375_chg {
 	int user_cv_uv;
 	int user_cc_ua;
 	int user_aicr_ua;
+	bool dc_hold;			/* buck charging held off for the pump */
+	bool dc_started;
+	bool dc_done;
+	bool dc_session;
+	bool dc_detached;
+	unsigned int dc_attempts;
+	unsigned long dc_retry_at;
+	unsigned long dc_first_at;
+	unsigned long dc_detached_at;
 };
 
 /* The chip wants these set differently for the boost than for charging */
@@ -715,6 +741,24 @@ static int mt6375_chg_stop_charging(struct mt6375_chg *chg)
 	return regmap_field_write(chg->fields[F_CHG_EN], 0);
 }
 
+static int mt6375_dc_set(struct mt6375_chg *chg, bool on)
+{
+	union power_supply_propval val = { .intval = on };
+
+	if (!chg->pump)
+		return 0;
+
+	return power_supply_set_property(chg->pump, POWER_SUPPLY_PROP_ONLINE, &val);
+}
+
+static bool mt6375_dc_user_allows(struct mt6375_chg *chg)
+{
+	return chg->behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO &&
+	       chg->user_aicr_ua == MT6375_CHG_AICR_MAX_UA &&
+	       chg->user_cc_ua == chg->cc_max_ua &&
+	       chg->user_cv_uv == chg->cv_max_uv;
+}
+
 /* What stops charging even before it is taken over */
 static bool mt6375_chg_must_stop(struct mt6375_chg *chg)
 {
@@ -814,6 +858,12 @@ static int mt6375_chg_set_property(struct power_supply *psy,
 	default:
 		ret = -EINVAL;
 		break;
+	}
+	if (chg->dc_hold && !mt6375_dc_user_allows(chg)) {
+		int stop_ret = mt6375_dc_set(chg, false);
+
+		if (!ret)
+			ret = stop_ret;
 	}
 	mutex_unlock(&chg->lock);
 
@@ -1045,7 +1095,8 @@ static enum mt6375_chg_temp mt6375_chg_next_temp(struct mt6375_chg *chg,
  * with the Type-C current or a PD contract. BC1.2 stays unused: it would take
  * D+ and D- away from the USB controller.
  */
-static int mt6375_chg_input_limit(struct mt6375_chg *chg)
+static int mt6375_chg_input_limit(struct mt6375_chg *chg,
+				   struct mt6375_chg_reading *now)
 {
 	union power_supply_propval val;
 	struct power_supply *port;
@@ -1057,8 +1108,15 @@ static int mt6375_chg_input_limit(struct mt6375_chg *chg)
 	if (IS_ERR_OR_NULL(port))
 		return limit;
 
-	if (power_supply_get_property(port, POWER_SUPPLY_PROP_ONLINE, &val) ||
-	    val.intval != 1 ||
+	if (power_supply_get_property(port, POWER_SUPPLY_PROP_ONLINE, &val))
+		goto put_port;
+	now->port_online = val.intval;
+	if (chg->pump &&
+	    !power_supply_get_property(port, POWER_SUPPLY_PROP_USB_TYPE, &val))
+		now->port_pps = val.intval == POWER_SUPPLY_USB_TYPE_PD_PPS ||
+				val.intval == POWER_SUPPLY_USB_TYPE_PD_PPS_SPR_AVS;
+
+	if (now->port_online != 1 ||
 	    power_supply_get_property(port, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val))
 		goto put_port;
 
@@ -1265,10 +1323,119 @@ static void mt6375_chg_update_connector(struct mt6375_chg *chg,
 			 now->conn_temp);
 }
 
+static bool mt6375_dc_want(struct mt6375_chg *chg,
+			   const struct mt6375_chg_reading *now,
+			   bool present, bool active)
+{
+	union power_supply_propval health;
+
+	if (chg->dc_started && !active) {
+		chg->dc_started = false;
+		chg->dc_retry_at = jiffies + msecs_to_jiffies(MT6375_DC_RETRY_MS);
+		if (!power_supply_get_property(chg->pump, POWER_SUPPLY_PROP_HEALTH, &health)) {
+			if (health.intval == POWER_SUPPLY_HEALTH_GOOD)
+				chg->dc_done = true;
+			if (health.intval == POWER_SUPPLY_HEALTH_UNKNOWN)
+				chg->dc_attempts--;
+		}
+	}
+
+	/* A PD hard reset can drop VBUS briefly without removing the source. */
+	if (present) {
+		chg->dc_detached = false;
+	} else if (!chg->dc_detached) {
+		chg->dc_detached_at = jiffies;
+		chg->dc_detached = true;
+	} else if (time_after_eq(jiffies, chg->dc_detached_at +
+				 msecs_to_jiffies(MT6375_DC_DETACH_MS))) {
+		chg->dc_attempts = 0;
+		chg->dc_session = false;
+		chg->dc_done = false;
+		chg->dc_retry_at = jiffies;
+	}
+
+	if (!now->err && now->vbat_uv < 3900000)
+		chg->dc_done = false;
+
+	if (!present || !now->port_pps || now->err || now->conn_err ||
+	    chg->fault || chg->overvoltage || chg->conn_hot ||
+	    chg->temp != MT6375_CHG_TEMP_NORMAL || !mt6375_dc_user_allows(chg) ||
+	    now->temp < 15 || now->temp >= 38 || now->conn_temp >= 50000)
+		return false;
+
+	if (chg->dc_session && time_after_eq(jiffies, chg->dc_first_at +
+					     msecs_to_jiffies(MT6375_DC_SESSION_MS)))
+		return false;
+
+	if (active)
+		return true;
+
+	return now->port_online == 1 && now->temp >= 16 && now->temp <= 36 &&
+	       now->conn_temp <= 45000 && now->vbat_uv >= 3500000 &&
+	       now->vbat_uv < 4150000 && !chg->dc_done &&
+	       chg->dc_attempts < MT6375_DC_MAX_ATTEMPTS &&
+	       time_after_eq(jiffies, chg->dc_retry_at);
+}
+
+static bool mt6375_dc_update(struct mt6375_chg *chg,
+			     const struct mt6375_chg_reading *now, bool pwr_rdy)
+{
+	union power_supply_propval online;
+	bool active, want;
+
+	if (!chg->pump)
+		return false;
+
+	if (power_supply_get_property(chg->pump, POWER_SUPPLY_PROP_ONLINE, &online)) {
+		/* Keep the buck off until the pump acknowledges the stop. */
+		chg->dc_hold = mt6375_dc_set(chg, false) != 0;
+		return false;
+	}
+	active = online.intval;
+	want = mt6375_dc_want(chg, now, pwr_rdy && now->port_online, active);
+	if (active && !chg->dc_started)
+		want = false;
+	if (active && !want)
+		active = mt6375_dc_set(chg, false) != 0;
+
+	chg->dc_hold = active || want;
+	return want && !active;
+}
+
+static int mt6375_dc_start(struct mt6375_chg *chg)
+{
+	unsigned int enable, aicr;
+	int ret;
+
+	ret = regmap_field_read(chg->fields[F_CHG_EN], &enable);
+	if (ret)
+		return ret;
+	ret = regmap_field_read(chg->fields[F_IAICR], &aicr);
+	if (ret)
+		return ret;
+	if (enable || linear_range_get_value(&mt6375_chg_ranges[F_IAICR],
+					     aicr, &aicr) || aicr > MT6375_DC_INPUT_UA)
+		return -EIO;
+
+	ret = mt6375_dc_set(chg, true);
+	if (ret)
+		return ret;
+
+	chg->dc_started = true;
+	chg->dc_attempts++;
+	if (!chg->dc_session) {
+		chg->dc_session = true;
+		chg->dc_first_at = jiffies;
+	}
+
+	return 0;
+}
+
 static void mt6375_chg_control(struct mt6375_chg *chg,
 			       const struct mt6375_chg_reading *now)
 {
 	bool charge, new_source, first = !chg->taken_over;
+	bool start_pump;
 	int cv, cc, aicr, ret = now->err, stop_ret = 0;
 	unsigned int pwr_rdy, stat;
 
@@ -1332,6 +1499,8 @@ static void mt6375_chg_control(struct mt6375_chg *chg,
 	else if (!new_source && stat == MT6375_CHG_STAT_FAULT)
 		mt6375_chg_check_fault(chg);
 
+	start_pump = mt6375_dc_update(chg, now, pwr_rdy);
+
 	/* Stock changes this one with VBUS. It drains the rail after VBUS */
 	ret = regmap_field_write(chg->fields[F_BLEED_DIS_EN], !pwr_rdy);
 	if (ret)
@@ -1341,10 +1510,13 @@ static void mt6375_chg_control(struct mt6375_chg *chg,
 		  chg->temp == MT6375_CHG_TEMP_WARM_RANGE) &&
 		 !chg->gauge_lost && !chg->overvoltage && !chg->fault &&
 		 !chg->conn_hot &&
-		 chg->behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+		 chg->behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO &&
+		 !chg->dc_hold;
 
 	aicr = pwr_rdy ? now->port_ua : MT6375_CHG_USB_UA;
 	aicr = min(aicr, chg->user_aicr_ua);
+	if (chg->dc_hold)
+		aicr = min(aicr, MT6375_DC_INPUT_UA);
 	if (chg->conn_hot)
 		aicr = MT6375_CHG_AICR_MIN_UA;
 	else if (!chg->connector_temp || chg->conn_unknown)
@@ -1403,6 +1575,14 @@ static void mt6375_chg_control(struct mt6375_chg *chg,
 	if (ret)
 		goto stop;
 
+	if (start_pump) {
+		ret = mt6375_dc_start(chg);
+		if (ret) {
+			chg->dc_retry_at = jiffies + msecs_to_jiffies(MT6375_DC_RETRY_MS);
+			goto stop;
+		}
+	}
+
 	chg->setup_failed = false;
 
 	return;
@@ -1415,6 +1595,7 @@ stop:
 	if (!chg->setup_failed)
 		dev_err(chg->dev, "Failed to set up charging: %d\n", ret);
 	chg->setup_failed = true;
+	mt6375_dc_set(chg, false);
 	mt6375_chg_stop_charging(chg);
 }
 
@@ -1423,23 +1604,30 @@ static void mt6375_chg_work(struct work_struct *work)
 	struct mt6375_chg *chg = container_of(to_delayed_work(work),
 					      struct mt6375_chg, work);
 	struct mt6375_chg_reading now = { };
-	int health;
+	unsigned long events;
+	int health, poll_ms = MT6375_CHG_POLL_MS;
 
 	/* A slow gauge must not hold up inhibit-charge or the boost */
 	now.err = mt6375_chg_read_battery(chg, &now.temp, &now.vbat_uv);
-	now.port_ua = mt6375_chg_input_limit(chg);
+	now.port_ua = mt6375_chg_input_limit(chg, &now);
 	now.conn_err = mt6375_chg_read_connector(chg, &now.conn_temp);
 
 	mutex_lock(&chg->lock);
 	health = mt6375_chg_health(chg);
+	events = xchg(&chg->irq_events, 0);
+	if (events & BIT(MT6375_CHG_IRQ_TIMEOUT) ||
+	    (events & BIT(MT6375_CHG_IRQ_VBUS_OV) && chg->dc_hold))
+		chg->fault = true;
 	mt6375_chg_update_connector(chg, &now);
 	mt6375_chg_control(chg, &now);
+	if (chg->dc_hold || (chg->dc_detached && chg->dc_session))
+		poll_ms = MT6375_DC_POLL_MS;
 	if (health != mt6375_chg_health(chg))
 		power_supply_changed(chg->psy);
 	mutex_unlock(&chg->lock);
 
 	queue_delayed_work(system_freezable_wq, &chg->work,
-			   msecs_to_jiffies(MT6375_CHG_POLL_MS));
+			   msecs_to_jiffies(poll_ms));
 }
 
 /* What the bootloader left. It is the first thing to know about a new board */
@@ -1478,6 +1666,8 @@ static irqreturn_t mt6375_chg_vbus_ov_irq(int irq, void *data)
 	struct mt6375_chg *chg = data;
 
 	dev_err(chg->dev, "VBUS over voltage\n");
+	set_bit(MT6375_CHG_IRQ_VBUS_OV, &chg->irq_events);
+	mod_delayed_work(system_freezable_wq, &chg->work, 0);
 	power_supply_changed(chg->psy);
 
 	return IRQ_HANDLED;
@@ -1488,11 +1678,7 @@ static irqreturn_t mt6375_chg_tout_irq(int irq, void *data)
 	struct mt6375_chg *chg = data;
 
 	dev_err(chg->dev, "Charging safety timer expired\n");
-	if (chg->can_control) {
-		mutex_lock(&chg->lock);
-		chg->fault = true;
-		mutex_unlock(&chg->lock);
-	}
+	set_bit(MT6375_CHG_IRQ_TIMEOUT, &chg->irq_events);
 	mod_delayed_work(system_freezable_wq, &chg->work, 0);
 	power_supply_changed(chg->psy);
 
@@ -1533,19 +1719,40 @@ static int mt6375_chg_init_irqs(struct platform_device *pdev)
 	return 0;
 }
 
-static void mt6375_chg_stop_control(struct mt6375_chg *chg)
+static int mt6375_chg_stop_control(struct mt6375_chg *chg)
 {
+	int ret;
+
 	disable_delayed_work_sync(&chg->work);
 
 	mutex_lock(&chg->lock);
-	if (mt6375_chg_check_boost(chg) <= 0 && chg->taken_over)
+	ret = mt6375_dc_set(chg, false);
+	if (!ret)
+		chg->dc_hold = false;
+	if (!ret && mt6375_chg_check_boost(chg) <= 0 && chg->taken_over)
 		mt6375_chg_set_unsupervised(chg);
 	mutex_unlock(&chg->lock);
+
+	return ret;
 }
 
 static void mt6375_chg_release_control(void *data)
 {
-	mt6375_chg_stop_control(data);
+	struct mt6375_chg *chg = data;
+	union power_supply_propval inhibit = {
+		.intval = POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE,
+	};
+	int ret;
+
+	ret = mt6375_chg_stop_control(chg);
+	if (ret) {
+		dev_warn(chg->dev, "Direct charge stop pending: %d\n", ret);
+		/* Stop using the port before its supplier can unbind. */
+		mutex_lock(&chg->lock);
+		power_supply_set_property(chg->pump, POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+					   &inhibit);
+		mutex_unlock(&chg->lock);
+	}
 }
 
 static int mt6375_chg_port_changed(struct notifier_block *nb,
@@ -1554,8 +1761,9 @@ static int mt6375_chg_port_changed(struct notifier_block *nb,
 	struct mt6375_chg *chg = container_of(nb, struct mt6375_chg, port_nb);
 	struct power_supply *psy = data;
 
-	if (event == PSY_EVENT_PROP_CHANGED && psy != chg->psy &&
-	    psy->desc->type == POWER_SUPPLY_TYPE_USB)
+	if (event == PSY_EVENT_PROP_CHANGED &&
+	    (psy == chg->pump || psy == chg->dc_port ||
+	     (!chg->dc_port && psy->desc->type == POWER_SUPPLY_TYPE_USB)))
 		mod_delayed_work(system_freezable_wq, &chg->work, 0);
 
 	return NOTIFY_OK;
@@ -1574,9 +1782,26 @@ static void mt6375_chg_start_work(struct mt6375_chg *chg)
 	queue_delayed_work(system_freezable_wq, &chg->work, 0);
 }
 
+static struct power_supply *mt6375_dc_supplier(struct device *dev,
+						const char *property)
+{
+	struct power_supply *psy;
+
+	psy = devm_power_supply_get_by_reference(dev, property);
+	if (IS_ERR(psy))
+		return psy;
+	if (!psy)
+		return ERR_PTR(-EPROBE_DEFER);
+	if (!device_link_add(dev, psy->dev.parent, DL_FLAG_AUTOREMOVE_CONSUMER))
+		return ERR_PTR(-ENODEV);
+
+	return psy;
+}
+
 static int mt6375_chg_init_control(struct mt6375_chg *chg)
 {
 	struct device *dev = chg->dev;
+	struct power_supply *gauge;
 	int ret = -ENOENT;
 
 	if (chg->wants_control) {
@@ -1595,6 +1820,22 @@ static int mt6375_chg_init_control(struct mt6375_chg *chg)
 		if (IS_ERR(chg->connector_temp))
 			return dev_err_probe(dev, PTR_ERR(chg->connector_temp),
 					     "Failed to get connector temperature\n");
+	}
+
+	if (device_property_present(dev, "mediatek,charge-pump")) {
+		if (!chg->connector_temp || chg->rdev)
+			return -EINVAL;
+
+		chg->pump = mt6375_dc_supplier(dev, "mediatek,charge-pump");
+		if (IS_ERR(chg->pump))
+			return dev_err_probe(dev, PTR_ERR(chg->pump), "Charge pump unavailable\n");
+		chg->dc_port = mt6375_dc_supplier(dev, "mediatek,usb-port");
+		if (IS_ERR(chg->dc_port))
+			return dev_err_probe(dev, PTR_ERR(chg->dc_port), "PPS port unavailable\n");
+		gauge = mt6375_dc_supplier(dev, "mediatek,fuel-gauge");
+		if (IS_ERR(gauge))
+			return dev_err_probe(dev, PTR_ERR(gauge), "PPS fuel gauge unavailable\n");
+		chg->dc_retry_at = jiffies;
 	}
 
 	ret = devm_add_action_or_reset(dev, mt6375_chg_release_control, chg);
@@ -1711,7 +1952,7 @@ static void mt6375_chg_shutdown(struct platform_device *pdev)
 		dev_err(chg->dev, "Failed to turn off the boost: %d\n", ret);
 
 	if (chg->can_control)
-		mt6375_chg_stop_control(chg);
+		mt6375_chg_release_control(chg);
 }
 
 /*
@@ -1730,7 +1971,12 @@ static int mt6375_chg_suspend(struct device *dev)
 	if (!chg->can_control)
 		return 0;
 
-	mt6375_chg_stop_control(chg);
+	ret = mt6375_chg_stop_control(chg);
+	if (ret) {
+		dev_err(dev, "Failed to stop direct charging: %d\n", ret);
+		mt6375_chg_start_work(chg);
+		return ret;
+	}
 
 	mutex_lock(&chg->lock);
 	if (chg->taken_over || mt6375_chg_must_stop(chg))

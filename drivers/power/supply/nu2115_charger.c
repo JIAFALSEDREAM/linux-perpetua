@@ -5,24 +5,29 @@
  * These chips drive the back-to-back FETs between the USB connector and the rest
  * of the VBUS rail. The FETs close by themselves when a source on the connector
  * brings up VAC1. To source VBUS from the charger's boost they have to be closed
- * by hand first, and this driver only does that: the charge pump itself stays
- * unused. The UPM6720 can also configure input overvoltage protection before
- * USB PD requests more than 5 V. The switch sequence and protection values
- * come from the Lenovo TB375FC stock driver.
+ * by hand first. The UPM6720 also supports direct charging under a main
+ * charger policy and verifies input protection before USB PD starts.
  *
  * Copyright (c) 2026 buntOS contributors
  */
 
+#include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/delay.h>
 #include <linux/i2c.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/pm.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
+#include <linux/unaligned.h>
+#include <linux/workqueue.h>
 
 #define NU2115_REG_CONTROL		0x0d
 #define NU2115_WDT_DIS			BIT(2)
@@ -35,9 +40,22 @@
 #define NU2115_DEV_ID_MASK		GENMASK(7, 4)
 #define NU2115_DEV_ID			0x90
 
+#define UPM6720_REG_VBATOVP		0x00
+#define UPM6720_REG_VBATOVP_ALM		0x01
+#define UPM6720_REG_IBATOCP		0x02
+#define UPM6720_REG_IBATOCP_ALM		0x03
+#define UPM6720_IBAT_DIS		BIT(7)
+#define UPM6720_REG_CTRL1		0x05
+#define UPM6720_IBUSUCP_DIS		BIT(7)
+#define UPM6720_CHG_CONFIG		BIT(3)
 #define UPM6720_REG_VBUSOVP		0x06
 #define UPM6720_BUS_PD_EN		BIT(7)
 #define UPM6720_REG_VBUSOVP_ALM		0x07
+#define UPM6720_REG_IBUSOCP		0x08
+#define UPM6720_REG_IBUSOCP_ALM		0x09
+#define UPM6720_IBUSOCP_ALM_DIS		BIT(7)
+#define UPM6720_REG_TEMP_CTRL		0x0a
+#define UPM6720_UNUSED_NTC_DIS		(BIT(3) | BIT(2))
 #define UPM6720_REG_VAC_CTRL		0x0e
 #define UPM6720_VAC1_PD_EN		BIT(1)
 #define UPM6720_REG_CTRL2		0x0f
@@ -46,16 +64,63 @@
 #define UPM6720_DIS_ACDRV_BOTH		BIT(2)
 #define UPM6720_ACDRV1_STAT		BIT(1)
 #define UPM6720_REG_CTRL3		0x10
+#define UPM6720_WDT_TIMER		GENMASK(4, 3)
+#define UPM6720_WDT_5S			2
 #define UPM6720_WDT_DIS			BIT(2)
+#define UPM6720_REG_CTRL4		0x11
+#define UPM6720_IBAT_RSENSE_5MOHM	BIT(7)
+#define UPM6720_UCP_DEGLITCH		GENMASK(3, 2)
+#define UPM6720_REG_STAT1		0x13
+#define UPM6720_STAT1_OVP		(BIT(5) | BIT(1) | BIT(0))
 #define UPM6720_REG_STAT3		0x15
+#define UPM6720_VAC_OVP			(BIT(7) | BIT(6))
+#define UPM6720_VOUT_PRESENT		BIT(5)
 #define UPM6720_VAC1_PRESENT		BIT(4)
+#define UPM6720_REG_STAT5		0x17
+#define UPM6720_CP_SWITCHING		BIT(6)
+#define UPM6720_VBUS_ERR_HI		BIT(4)
+#define UPM6720_REG_FLAG4		0x1b
 #define UPM6720_REG_PART_INFO		0x22
 #define UPM6720_DEV_ID_MASK		GENMASK(3, 0)
 #define UPM6720_DEV_ID			0x00
+#define UPM6720_REG_ADC_CTRL		0x23
+#define UPM6720_ADC_EN			BIT(7)
+#define UPM6720_REG_IBUS_ADC		0x25
+#define UPM6720_REG_VBUS_ADC		0x27
+#define UPM6720_REG_VOUT_ADC		0x2d
+#define UPM6720_REG_VBAT_ADC		0x2f
+#define UPM6720_REG_TDIE_ADC		0x37
 
 #define UPM6720_VAC_OVP_12V		0x48
 #define UPM6720_VBUS_OVP_11V		0x50
 #define UPM6720_VBUS_OVP_ALM_10500MV	0x46
+
+#define UPM6720_PORT_FIXED		1
+#define UPM6720_PORT_PPS		2
+#define UPM6720_DC_POLL_MS		1000
+#define UPM6720_DC_KEEPALIVE_MS		4000
+#define UPM6720_DC_START_MA		1000
+#define UPM6720_DC_MAX_MA		3000
+#define UPM6720_DC_MAX_MV		10400
+#define UPM6720_DC_MIN_CAP_MV		9000
+#define UPM6720_IBUSOCP_MIN_MA		1075
+#define UPM6720_IBUSOCP_STEP_MA		250
+
+enum upm6720_dc_state {
+	UPM6720_DC_OFF,
+	UPM6720_DC_START,
+	UPM6720_DC_CURRENT,
+	UPM6720_DC_VOLTAGE,
+	UPM6720_DC_ENABLE,
+	UPM6720_DC_RUN,
+	UPM6720_DC_STOPPING,
+};
+
+struct upm6720_sample {
+	int ibus_ma, vbus_mv, vout_mv, vbat_mv, tdie_c;
+	int gauge_mv, gauge_ma, gauge_temp;
+	unsigned int control, stat1, stat3, stat5;
+};
 
 struct nu2115_reg_op {
 	u8 reg;
@@ -82,6 +147,16 @@ struct nu2115 {
 	struct regmap *regmap;
 	struct regulator_dev *rdev;
 	const struct nu2115_info *info;
+
+	struct power_supply *input;
+	struct delayed_work dc_work;
+	struct mutex dc_lock;		/* Direct-charge state and register sequences */
+	enum upm6720_dc_state dc_state;
+	struct upm6720_sample sample;
+	unsigned long last_request;
+	int health, iset_ma, vset_mv, min_mv, max_mv, max_ma, ocp_ma;
+	unsigned int idle_ticks, busy_ticks;
+	bool dc_enabled;
 };
 
 /* Goes through all of them whatever fails, to leave the FETs open if it can */
@@ -213,8 +288,10 @@ static const struct regmap_config nu2115_regmap_config = {
 };
 
 static const struct regmap_range upm6720_wr_ranges[] = {
-	regmap_reg_range(UPM6720_REG_VBUSOVP, UPM6720_REG_VBUSOVP_ALM),
-	regmap_reg_range(UPM6720_REG_VAC_CTRL, UPM6720_REG_CTRL3),
+	regmap_reg_range(UPM6720_REG_VBATOVP, UPM6720_REG_IBATOCP_ALM),
+	regmap_reg_range(UPM6720_REG_CTRL1, UPM6720_REG_TEMP_CTRL),
+	regmap_reg_range(UPM6720_REG_VAC_CTRL, UPM6720_REG_CTRL4),
+	regmap_reg_range(UPM6720_REG_ADC_CTRL, UPM6720_REG_ADC_CTRL),
 };
 
 static const struct regmap_access_table upm6720_wr_table = {
@@ -225,7 +302,7 @@ static const struct regmap_access_table upm6720_wr_table = {
 static const struct regmap_config upm6720_regmap_config = {
 	.reg_bits = 8,
 	.val_bits = 8,
-	.max_register = UPM6720_REG_PART_INFO,
+	.max_register = UPM6720_REG_TDIE_ADC + 1,
 	.wr_table = &upm6720_wr_table,
 };
 
@@ -280,6 +357,563 @@ static int upm6720_check_input_limits(struct nu2115 *chip)
 	return 0;
 }
 
+/*
+ * The board has no NTCs on the UPM6720's temperature inputs, and the
+ * pump's battery current ADC does not measure the whole battery path.
+ * Use the board sensors and keep the chip's thermal shutdown enabled.
+ */
+static const struct nu2115_reg_op upm6720_dc_limits[] = {
+	{ UPM6720_REG_VBATOVP, 0xff, 0x5a },	/* 4.39 V */
+	{ UPM6720_REG_VBATOVP_ALM, 0xff, 0x54 },	/* 4.34 V */
+	{ UPM6720_REG_IBATOCP, UPM6720_IBAT_DIS, UPM6720_IBAT_DIS },
+	{ UPM6720_REG_IBATOCP_ALM, UPM6720_IBAT_DIS, UPM6720_IBAT_DIS },
+	{ UPM6720_REG_CTRL1, UPM6720_IBUSUCP_DIS, UPM6720_IBUSUCP_DIS },
+	{ UPM6720_REG_IBUSOCP_ALM, UPM6720_IBUSOCP_ALM_DIS, UPM6720_IBUSOCP_ALM_DIS },
+	{ UPM6720_REG_TEMP_CTRL, UPM6720_UNUSED_NTC_DIS, UPM6720_UNUSED_NTC_DIS },
+	{ UPM6720_REG_CTRL4, UPM6720_IBAT_RSENSE_5MOHM | UPM6720_UCP_DEGLITCH,
+	  UPM6720_IBAT_RSENSE_5MOHM | FIELD_PREP_CONST(UPM6720_UCP_DEGLITCH, 1) },
+};
+
+static int upm6720_program_dc_limits(struct nu2115 *chip)
+{
+	unsigned int i, val;
+	int ret;
+
+	ret = upm6720_check_input_limits(chip);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < ARRAY_SIZE(upm6720_dc_limits); i++) {
+		const struct nu2115_reg_op *op = &upm6720_dc_limits[i];
+
+		ret = regmap_update_bits(chip->regmap, op->reg, op->mask, op->val);
+		if (ret)
+			return ret;
+
+		ret = regmap_read(chip->regmap, op->reg, &val);
+		if (ret)
+			return ret;
+		if ((val & op->mask) != op->val)
+			return -EIO;
+	}
+
+	return 0;
+}
+
+static int upm6720_set_ibus_limit(struct nu2115 *chip, int ma)
+{
+	unsigned int sel, readback;
+	int ret;
+
+	sel = DIV_ROUND_UP(ma + 500 - UPM6720_IBUSOCP_MIN_MA,
+			   UPM6720_IBUSOCP_STEP_MA);
+	ret = regmap_write(chip->regmap, UPM6720_REG_IBUSOCP, sel);
+	if (ret)
+		return ret;
+	ret = regmap_read(chip->regmap, UPM6720_REG_IBUSOCP, &readback);
+	if (ret)
+		return ret;
+	if (readback != sel)
+		return -EIO;
+
+	chip->ocp_ma = UPM6720_IBUSOCP_MIN_MA + sel * UPM6720_IBUSOCP_STEP_MA;
+	return 0;
+}
+
+static int upm6720_chip_off(struct nu2115 *chip)
+{
+	unsigned int control;
+	int ret;
+
+	ret = regmap_clear_bits(chip->regmap, UPM6720_REG_CTRL2, UPM6720_CHG_EN);
+	if (ret)
+		return ret;
+	ret = regmap_read(chip->regmap, UPM6720_REG_CTRL2, &control);
+	if (ret)
+		return ret;
+	if (control & UPM6720_CHG_EN)
+		return -EIO;
+
+	/* Leave the watchdog armed until CHG_EN has been read back clear. */
+	regmap_set_bits(chip->regmap, UPM6720_REG_CTRL3, UPM6720_WDT_DIS);
+	regmap_clear_bits(chip->regmap, UPM6720_REG_ADC_CTRL, UPM6720_ADC_EN);
+	return 0;
+}
+
+static int upm6720_chip_on(struct nu2115 *chip)
+{
+	unsigned int control;
+	int ret;
+
+	ret = regmap_update_bits(chip->regmap, UPM6720_REG_CTRL3,
+				 UPM6720_WDT_TIMER | UPM6720_WDT_DIS,
+				 FIELD_PREP(UPM6720_WDT_TIMER, UPM6720_WDT_5S));
+	if (ret)
+		return ret;
+	ret = regmap_read(chip->regmap, UPM6720_REG_CTRL3, &control);
+	if (ret)
+		return ret;
+	if ((control & (UPM6720_WDT_TIMER | UPM6720_WDT_DIS)) !=
+	    FIELD_PREP(UPM6720_WDT_TIMER, UPM6720_WDT_5S))
+		return -EIO;
+
+	ret = regmap_set_bits(chip->regmap, UPM6720_REG_CTRL1, UPM6720_CHG_CONFIG);
+	if (ret)
+		return ret;
+
+	usleep_range(1000, 2000);
+	return regmap_set_bits(chip->regmap, UPM6720_REG_CTRL2, UPM6720_CHG_EN);
+}
+
+static int upm6720_psy_read(struct power_supply *psy,
+			    enum power_supply_property prop, int *value)
+{
+	union power_supply_propval val;
+	int ret;
+
+	ret = power_supply_get_property(psy, prop, &val);
+	if (!ret)
+		*value = val.intval;
+	return ret;
+}
+
+static int upm6720_read_adc(struct nu2115 *chip, unsigned int reg,
+			    int multiplier, int divisor, int *value)
+{
+	u8 raw[2];
+	int ret;
+
+	ret = regmap_bulk_read(chip->regmap, reg, raw, sizeof(raw));
+	if (!ret)
+		*value = (s16)get_unaligned_be16(raw) * multiplier / divisor;
+	return ret;
+}
+
+static int upm6720_sample(struct nu2115 *chip)
+{
+	struct upm6720_sample s;
+	struct power_supply *gauge;
+	int ret;
+
+	gauge = power_supply_get_by_reference(dev_fwnode(chip->dev),
+					      "unisemi,fuel-gauge");
+	if (IS_ERR_OR_NULL(gauge))
+		return -ENODEV;
+
+	/* ADC scaling follows the corrections in the stock driver. */
+	ret = upm6720_read_adc(chip, UPM6720_REG_IBUS_ADC, 9972, 10000, &s.ibus_ma) ?:
+	      upm6720_read_adc(chip, UPM6720_REG_VBUS_ADC, 1002, 1000, &s.vbus_mv) ?:
+	      upm6720_read_adc(chip, UPM6720_REG_VOUT_ADC, 1003, 1000, &s.vout_mv) ?:
+	      upm6720_read_adc(chip, UPM6720_REG_VBAT_ADC, 1017, 1000, &s.vbat_mv) ?:
+	      upm6720_read_adc(chip, UPM6720_REG_TDIE_ADC, 5079, 10000, &s.tdie_c) ?:
+	      regmap_read(chip->regmap, UPM6720_REG_CTRL2, &s.control) ?:
+	      regmap_read(chip->regmap, UPM6720_REG_STAT1, &s.stat1) ?:
+	      regmap_read(chip->regmap, UPM6720_REG_STAT3, &s.stat3) ?:
+	      regmap_read(chip->regmap, UPM6720_REG_STAT5, &s.stat5) ?:
+	      upm6720_psy_read(gauge, POWER_SUPPLY_PROP_TEMP, &s.gauge_temp) ?:
+	      upm6720_psy_read(gauge, POWER_SUPPLY_PROP_VOLTAGE_NOW, &s.gauge_mv) ?:
+	      upm6720_psy_read(gauge, POWER_SUPPLY_PROP_CURRENT_NOW, &s.gauge_ma);
+	power_supply_put(gauge);
+	if (ret)
+		return ret;
+
+	s.gauge_mv /= 1000;
+	s.gauge_ma /= 1000;
+	chip->sample = s;
+	return 0;
+}
+
+static int upm6720_check_sample(struct nu2115 *chip)
+{
+	const struct upm6720_sample *s = &chip->sample;
+	const unsigned int present = UPM6720_VOUT_PRESENT | UPM6720_VAC1_PRESENT;
+
+	if (s->gauge_temp >= 380 || s->tdie_c >= 85)
+		return POWER_SUPPLY_HEALTH_OVERHEAT;
+	if (s->gauge_temp < 150)
+		return POWER_SUPPLY_HEALTH_COLD;
+	if (s->stat1 & UPM6720_STAT1_OVP || s->stat3 & UPM6720_VAC_OVP ||
+	    s->vbus_mv >= 10500 || s->vbat_mv >= 4340)
+		return POWER_SUPPLY_HEALTH_OVERVOLTAGE;
+	if (s->gauge_mv >= 4280)
+		return POWER_SUPPLY_HEALTH_GOOD;
+	if (s->gauge_ma >= 9500)
+		return POWER_SUPPLY_HEALTH_OVERCURRENT;
+	if ((s->stat3 & present) != present || s->control & UPM6720_OTG_EN ||
+	    s->gauge_mv < 3500 || s->vout_mv < 3000 || s->vout_mv > 4500 ||
+	    s->vbat_mv < 3000 || s->tdie_c < -40 || s->vbus_mv < 3500)
+		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+
+	return 0;
+}
+
+static int upm6720_port_request(struct nu2115 *chip, struct power_supply *port,
+				enum power_supply_property prop, int value)
+{
+	union power_supply_propval val = { .intval = value };
+	int ret;
+
+	ret = power_supply_set_property(port, prop, &val);
+	if (!ret)
+		chip->last_request = jiffies;
+	return ret;
+}
+
+/*
+ * Keep the main charger idle until both CHG_EN and the PPS contract are
+ * gone. A failed stop leaves the hardware watchdog armed and gets retried.
+ */
+static int upm6720_finish(struct nu2115 *chip, struct power_supply *port)
+{
+	int online, ret;
+
+	ret = upm6720_chip_off(chip);
+	if (ret)
+		return ret;
+
+	if (port) {
+		ret = upm6720_psy_read(port, POWER_SUPPLY_PROP_ONLINE, &online);
+		if (ret)
+			return ret;
+		if (online == UPM6720_PORT_PPS) {
+			ret = upm6720_port_request(chip, port, POWER_SUPPLY_PROP_ONLINE,
+						   UPM6720_PORT_FIXED);
+			if (ret)
+				return ret;
+		}
+	}
+
+	dev_info(chip->dev, "Direct charge stopped, health %d\n", chip->health);
+	chip->dc_state = UPM6720_DC_OFF;
+	chip->sample = (struct upm6720_sample) { };
+	chip->iset_ma = 0;
+	chip->vset_mv = 0;
+	chip->ocp_ma = 0;
+	power_supply_changed(chip->input);
+	return 0;
+}
+
+static int upm6720_start(struct nu2115 *chip, struct power_supply *port)
+{
+	unsigned int control;
+	int ret;
+
+	ret = regmap_read(chip->regmap, UPM6720_REG_CTRL2, &control);
+	if (ret)
+		return ret;
+	if (control & (UPM6720_CHG_EN | UPM6720_OTG_EN))
+		return -EBUSY;
+
+	ret = upm6720_program_dc_limits(chip) ?:
+	      upm6720_set_ibus_limit(chip, UPM6720_DC_START_MA) ?:
+	      regmap_set_bits(chip->regmap, UPM6720_REG_ADC_CTRL, UPM6720_ADC_EN);
+	if (ret)
+		return ret;
+	msleep(70);
+
+	ret = upm6720_sample(chip);
+	if (ret)
+		return ret;
+	ret = upm6720_check_sample(chip);
+	if (ret)
+		return ret;
+
+	return upm6720_port_request(chip, port, POWER_SUPPLY_PROP_ONLINE,
+				    UPM6720_PORT_PPS);
+}
+
+static int upm6720_read_pps_caps(struct nu2115 *chip, struct power_supply *port)
+{
+	int min_uv, max_uv, max_ua, ret;
+
+	ret = upm6720_psy_read(port, POWER_SUPPLY_PROP_VOLTAGE_MIN, &min_uv) ?:
+	      upm6720_psy_read(port, POWER_SUPPLY_PROP_VOLTAGE_MAX, &max_uv) ?:
+	      upm6720_psy_read(port, POWER_SUPPLY_PROP_CURRENT_MAX, &max_ua);
+	if (ret)
+		return ret;
+
+	chip->min_mv = min_uv / 1000;
+	chip->max_mv = min(max_uv / 1000, UPM6720_DC_MAX_MV);
+	chip->max_ma = min(max_ua / 1000, UPM6720_DC_MAX_MA);
+	if (chip->min_mv > chip->max_mv || chip->max_mv < UPM6720_DC_MIN_CAP_MV ||
+	    chip->max_ma < UPM6720_DC_START_MA)
+		return -EOPNOTSUPP;
+
+	return 0;
+}
+
+static int upm6720_run(struct nu2115 *chip, struct power_supply *port)
+{
+	const struct upm6720_sample *s = &chip->sample;
+	int ma = chip->iset_ma, mv, ret, step;
+	unsigned int flag;
+
+	if (!(s->control & UPM6720_CHG_EN)) {
+		if (!regmap_read(chip->regmap, UPM6720_REG_FLAG4, &flag))
+			dev_warn(chip->dev, "Pump disabled by hardware, FLAG4 %#02x\n", flag);
+		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+	}
+
+	if (s->ibus_ma > ma * 13 / 10 + 200)
+		return POWER_SUPPLY_HEALTH_OVERCURRENT;
+
+	if (s->stat5 & UPM6720_CP_SWITCHING && s->ibus_ma >= 100)
+		chip->idle_ticks = 0;
+	else if (++chip->idle_ticks >= 3)
+		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+
+	if (s->vbat_mv >= 4280 || s->gauge_ma >= 9000) {
+		ma -= 100;
+		if (ma < 1150)
+			return POWER_SUPPLY_HEALTH_GOOD;
+	} else if (s->vbat_mv < 4250 && s->ibus_ma > ma * 7 / 10) {
+		step = 250;
+		if (s->vbat_mv >= 4200)
+			step = 50;
+		else if (s->vbat_mv >= 4000)
+			step = 100;
+		ma = min(ma + step, chip->max_ma);
+	}
+
+	if (ma != chip->iset_ma) {
+		if (ma > chip->iset_ma) {
+			ret = upm6720_set_ibus_limit(chip, ma);
+			if (ret)
+				return ret;
+		}
+		ret = upm6720_port_request(chip, port, POWER_SUPPLY_PROP_CURRENT_NOW,
+					   ma * 1000);
+		if (ret)
+			return ret;
+		chip->iset_ma = ma;
+		return upm6720_set_ibus_limit(chip, ma);
+	}
+
+	/* Estimate cable drop and cap the requested headroom at the pump. */
+	mv = min(s->vbus_mv + s->ibus_ma * 250 / 1000 + 300,
+		 s->vout_mv * 212 / 100 + s->ibus_ma * 300 / 1000 + 300);
+	if (s->ibus_ma > ma * 115 / 100 + 150)
+		mv = chip->vset_mv - 100;
+	mv = clamp(roundup(mv, 20), chip->min_mv, chip->max_mv);
+	if (abs(mv - chip->vset_mv) < 40 &&
+	    time_before(jiffies, chip->last_request + msecs_to_jiffies(UPM6720_DC_KEEPALIVE_MS)))
+		return 0;
+
+	ret = upm6720_port_request(chip, port, POWER_SUPPLY_PROP_VOLTAGE_NOW,
+				   mv * 1000);
+	if (!ret)
+		chip->vset_mv = mv;
+	return ret;
+}
+
+static int upm6720_tick(struct nu2115 *chip, struct power_supply *port)
+{
+	int online, ret, mv;
+
+	if (!port)
+		return -ENODEV;
+
+	ret = upm6720_psy_read(port, POWER_SUPPLY_PROP_ONLINE, &online);
+	if (ret)
+		return ret;
+	if (chip->dc_state == UPM6720_DC_START)
+		return online == UPM6720_PORT_FIXED ? upm6720_start(chip, port) : -ENOTCONN;
+	if (online != UPM6720_PORT_PPS)
+		return -ENOTCONN;
+
+	ret = upm6720_sample(chip) ?: upm6720_check_sample(chip);
+	if (ret)
+		return ret;
+
+	switch (chip->dc_state) {
+	case UPM6720_DC_CURRENT:
+		ret = upm6720_read_pps_caps(chip, port);
+		if (ret)
+			return ret;
+		ret = upm6720_port_request(chip, port, POWER_SUPPLY_PROP_CURRENT_NOW,
+					   UPM6720_DC_START_MA * 1000);
+		if (!ret)
+			chip->iset_ma = UPM6720_DC_START_MA;
+		return ret;
+	case UPM6720_DC_VOLTAGE:
+		mv = roundup(chip->sample.vout_mv * 210 / 100, 20);
+		if (mv < chip->min_mv || mv > chip->max_mv)
+			return -ERANGE;
+		ret = upm6720_port_request(chip, port, POWER_SUPPLY_PROP_VOLTAGE_NOW,
+					   mv * 1000);
+		if (!ret)
+			chip->vset_mv = mv;
+		return ret;
+	case UPM6720_DC_ENABLE:
+		if (abs(chip->sample.vbus_mv - chip->vset_mv) > 400 ||
+		    chip->sample.stat5 & UPM6720_VBUS_ERR_HI)
+			return -ERANGE;
+		ret = upm6720_chip_on(chip);
+		if (!ret)
+			dev_info(chip->dev, "Direct charge enabled at %d mV / %d mA\n",
+				 chip->vset_mv, chip->iset_ma);
+		return ret;
+	case UPM6720_DC_RUN:
+		return upm6720_run(chip, port);
+	default:
+		return -EINVAL;
+	}
+}
+
+static struct power_supply *upm6720_get_port(struct nu2115 *chip)
+{
+	struct power_supply *port;
+
+	port = power_supply_get_by_reference(dev_fwnode(chip->dev), "unisemi,usb-port");
+	return IS_ERR(port) ? NULL : port;
+}
+
+static void upm6720_dc_work(struct work_struct *work)
+{
+	struct nu2115 *chip = container_of(to_delayed_work(work), struct nu2115, dc_work);
+	struct power_supply *port;
+	int ret;
+
+	mutex_lock(&chip->dc_lock);
+	if (chip->dc_state == UPM6720_DC_OFF)
+		goto unlock;
+
+	port = upm6720_get_port(chip);
+	if (chip->dc_state != UPM6720_DC_STOPPING) {
+		ret = upm6720_tick(chip, port);
+		if (!ret) {
+			chip->busy_ticks = 0;
+			if (chip->dc_state < UPM6720_DC_RUN)
+				chip->dc_state++;
+		} else if ((ret != -EAGAIN && ret != -EBUSY) || ++chip->busy_ticks >= 3) {
+			chip->health = ret > 0 ? ret : POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+			dev_dbg(chip->dev, "Direct charge exit in state %d: %d\n",
+				chip->dc_state, ret);
+			chip->dc_state = UPM6720_DC_STOPPING;
+		}
+	}
+	if (chip->dc_state == UPM6720_DC_STOPPING) {
+		ret = upm6720_finish(chip, port);
+		if (ret)
+			dev_warn_ratelimited(chip->dev, "Direct charge stop pending: %d\n", ret);
+	}
+
+	if (port)
+		power_supply_put(port);
+	if (chip->dc_state != UPM6720_DC_OFF)
+		queue_delayed_work(system_freezable_wq, &chip->dc_work,
+				   msecs_to_jiffies(UPM6720_DC_POLL_MS));
+unlock:
+	mutex_unlock(&chip->dc_lock);
+}
+
+static int upm6720_dc_quiesce(struct nu2115 *chip);
+
+static int upm6720_input_set_property(struct power_supply *psy,
+				      enum power_supply_property prop,
+				      const union power_supply_propval *val)
+{
+	struct nu2115 *chip = power_supply_get_drvdata(psy);
+	struct power_supply *port;
+	int ret = 0;
+
+	if (!chip->dc_enabled)
+		return -EINVAL;
+	if (prop == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR &&
+	    val->intval == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE)
+		return upm6720_dc_quiesce(chip);
+	if (prop != POWER_SUPPLY_PROP_ONLINE)
+		return -EINVAL;
+
+	mutex_lock(&chip->dc_lock);
+	if (val->intval) {
+		if (chip->dc_state != UPM6720_DC_OFF) {
+			ret = -EBUSY;
+			goto unlock;
+		}
+		chip->health = POWER_SUPPLY_HEALTH_UNKNOWN;
+		chip->idle_ticks = 0;
+		chip->busy_ticks = 0;
+		chip->dc_state = UPM6720_DC_START;
+		mod_delayed_work(system_freezable_wq, &chip->dc_work, 0);
+	} else if (chip->dc_state != UPM6720_DC_OFF) {
+		if (chip->dc_state != UPM6720_DC_STOPPING)
+			chip->health = POWER_SUPPLY_HEALTH_UNKNOWN;
+		chip->dc_state = UPM6720_DC_STOPPING;
+		port = upm6720_get_port(chip);
+		ret = upm6720_finish(chip, port);
+		if (port)
+			power_supply_put(port);
+		if (ret)
+			mod_delayed_work(system_freezable_wq, &chip->dc_work,
+					 msecs_to_jiffies(UPM6720_DC_POLL_MS));
+	}
+unlock:
+	mutex_unlock(&chip->dc_lock);
+	return ret;
+}
+
+static int upm6720_dc_get_property(struct nu2115 *chip,
+				   enum power_supply_property prop,
+				   union power_supply_propval *val)
+{
+	guard(mutex)(&chip->dc_lock);
+
+	switch (prop) {
+	case POWER_SUPPLY_PROP_ONLINE:
+		val->intval = chip->dc_state != UPM6720_DC_OFF;
+		break;
+	case POWER_SUPPLY_PROP_STATUS:
+		val->intval = chip->dc_state == UPM6720_DC_RUN &&
+			      (chip->sample.stat5 & UPM6720_CP_SWITCHING) ?
+			      POWER_SUPPLY_STATUS_CHARGING : POWER_SUPPLY_STATUS_NOT_CHARGING;
+		break;
+	case POWER_SUPPLY_PROP_HEALTH:
+		val->intval = chip->health;
+		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+		val->intval = chip->sample.vbus_mv * 1000;
+		break;
+	case POWER_SUPPLY_PROP_CURRENT_NOW:
+		val->intval = chip->sample.ibus_ma * 1000;
+		break;
+	case POWER_SUPPLY_PROP_TEMP:
+		val->intval = chip->sample.tdie_c * 10;
+		break;
+	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
+		val->intval = chip->ocp_ma * 1000;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+/* MT6375 stops the session before the linked TCPC and pump go down. */
+static int upm6720_dc_quiesce(struct nu2115 *chip)
+{
+	if (!chip->dc_enabled)
+		return 0;
+
+	cancel_delayed_work_sync(&chip->dc_work);
+	guard(mutex)(&chip->dc_lock);
+	if (chip->dc_state != UPM6720_DC_OFF) {
+		chip->dc_state = UPM6720_DC_STOPPING;
+		return upm6720_finish(chip, NULL);
+	}
+
+	return 0;
+}
+
+static void upm6720_dc_release(void *data)
+{
+	struct nu2115 *chip = data;
+
+	if (upm6720_dc_quiesce(chip))
+		dev_err(chip->dev, "Unable to verify charge pump stopped\n");
+}
+
 static int upm6720_input_get_property(struct power_supply *psy,
 				      enum power_supply_property property,
 				      union power_supply_propval *val)
@@ -288,7 +922,7 @@ static int upm6720_input_get_property(struct power_supply *psy,
 	int ret;
 
 	if (property != POWER_SUPPLY_PROP_VOLTAGE_MAX)
-		return -EINVAL;
+		return upm6720_dc_get_property(chip, property, val);
 
 	ret = upm6720_check_input_limits(chip);
 	if (ret)
@@ -310,14 +944,34 @@ static const struct power_supply_desc upm6720_input_desc = {
 	.get_property = upm6720_input_get_property,
 };
 
+static const enum power_supply_property upm6720_direct_props[] = {
+	POWER_SUPPLY_PROP_VOLTAGE_MAX,
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_HEALTH,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_TEMP,
+	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
+};
+
+static const struct power_supply_desc upm6720_direct_desc = {
+	.name = "upm6720-input",
+	.type = POWER_SUPPLY_TYPE_UNKNOWN,
+	.properties = upm6720_direct_props,
+	.num_properties = ARRAY_SIZE(upm6720_direct_props),
+	.get_property = upm6720_input_get_property,
+	.set_property = upm6720_input_set_property,
+};
+
 static int upm6720_init_input(struct nu2115 *chip)
 {
 	struct device *dev = chip->dev;
+	const struct power_supply_desc *desc = &upm6720_input_desc;
 	struct power_supply_config cfg = {
 		.drv_data = chip,
 		.fwnode = dev_fwnode(dev),
 	};
-	struct power_supply *psy;
 	unsigned int control, vac, vbus;
 	int ret;
 
@@ -344,9 +998,23 @@ static int upm6720_init_input(struct nu2115 *chip)
 	if (ret)
 		return ret;
 
-	psy = devm_power_supply_register(dev, &upm6720_input_desc, &cfg);
-	if (IS_ERR(psy))
-		return PTR_ERR(psy);
+	if (device_property_present(dev, "unisemi,usb-port") &&
+	    device_property_present(dev, "unisemi,fuel-gauge")) {
+		chip->dc_enabled = true;
+		chip->health = POWER_SUPPLY_HEALTH_UNKNOWN;
+		mutex_init(&chip->dc_lock);
+		INIT_DELAYED_WORK(&chip->dc_work, upm6720_dc_work);
+		desc = &upm6720_direct_desc;
+	}
+	chip->input = devm_power_supply_register(dev, desc, &cfg);
+	if (IS_ERR(chip->input))
+		return PTR_ERR(chip->input);
+
+	if (chip->dc_enabled) {
+		ret = devm_add_action_or_reset(dev, upm6720_dc_release, chip);
+		if (ret)
+			return ret;
+	}
 
 	dev_info(dev, "VAC 12 V and VBUS 11 V overvoltage limits verified\n");
 
@@ -414,9 +1082,17 @@ static void nu2115_shutdown(struct i2c_client *client)
 {
 	struct nu2115 *chip = i2c_get_clientdata(client);
 
+	upm6720_dc_release(chip);
 	if (chip->rdev && regulator_is_enabled_regmap(chip->rdev) > 0)
 		nu2115_switch_open(chip);
 }
+
+static int nu2115_suspend(struct device *dev)
+{
+	return upm6720_dc_quiesce(dev_get_drvdata(dev));
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(nu2115_pm_ops, nu2115_suspend, NULL);
 
 static const struct of_device_id nu2115_of_match[] = {
 	{ .compatible = "nuvolta,nu2115", .data = &nu2115_info },
@@ -429,11 +1105,12 @@ static struct i2c_driver nu2115_driver = {
 	.driver = {
 		.name = "nu2115",
 		.of_match_table = nu2115_of_match,
+		.pm = pm_sleep_ptr(&nu2115_pm_ops),
 	},
 	.probe = nu2115_probe,
 	.shutdown = nu2115_shutdown,
 };
 module_i2c_driver(nu2115_driver);
 
-MODULE_DESCRIPTION("Nuvolta NU2115 and Unisemi UPM6720 VBUS input switch driver");
+MODULE_DESCRIPTION("Nuvolta NU2115 and Unisemi UPM6720 charger driver");
 MODULE_LICENSE("GPL");
