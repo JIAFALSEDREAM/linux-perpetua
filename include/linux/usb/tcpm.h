@@ -133,6 +133,8 @@ enum tcpm_transmit_type {
  */
 struct tcpc_dev {
 	struct fwnode_handle *fwnode;
+	/* Validated sink PPS APDO for a port controlled by a kernel charger. */
+	u32 managed_pps_apdo;
 
 	int (*init)(struct tcpc_dev *dev);
 	int (*get_vbus)(struct tcpc_dev *dev);

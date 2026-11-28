@@ -448,7 +448,8 @@ static void mt6375_tcpc_leave_action(void *regmap)
 }
 
 static int mt6375_tcpc_check_input(struct device *dev,
-				   struct fwnode_handle *connector)
+				   struct fwnode_handle *connector,
+				   u32 *pps_apdo)
 {
 	union power_supply_propval limit;
 	struct power_supply *input;
@@ -480,11 +481,24 @@ static int mt6375_tcpc_check_input(struct device *dev,
 		goto put_input;
 
 	for (i = 0; i < count; i++) {
-		if (pdo_type(pdos[i]) != PDO_TYPE_FIXED ||
-		    pdo_fixed_voltage(pdos[i]) * 1000 >= limit.intval) {
+		u32 pdo = pdos[i];
+
+		if (pdo_type(pdo) == PDO_TYPE_FIXED &&
+		    pdo_fixed_voltage(pdo) * 1000 < limit.intval)
+			continue;
+
+		if (pdo_type(pdo) != PDO_TYPE_APDO ||
+		    pdo_apdo_type(pdo) != APDO_TYPE_PPS || *pps_apdo ||
+		    pdo_pps_apdo_min_voltage(pdo) < 3300 ||
+		    pdo_pps_apdo_min_voltage(pdo) > 5000 ||
+		    pdo_pps_apdo_max_voltage(pdo) < 9000 ||
+		    pdo_pps_apdo_max_voltage(pdo) * 1000 > limit.intval - 600000 ||
+		    pdo_pps_apdo_max_current(pdo) < 1000 ||
+		    pdo_pps_apdo_max_current(pdo) > 3000) {
 			ret = -EINVAL;
 			goto put_input;
 		}
+		*pps_apdo = pdo;
 	}
 
 	if (!device_link_add(dev, input->dev.parent, DL_FLAG_AUTOREMOVE_CONSUMER))
@@ -502,17 +516,18 @@ static int mt6375_tcpc_probe(struct platform_device *pdev)
 	struct mt6375_tcpc *priv;
 	int ret;
 
-	connector = device_get_named_child_node(dev, "connector");
-	if (!connector)
-		return -ENODEV;
-	ret = mt6375_tcpc_check_input(dev, connector);
-	fwnode_handle_put(connector);
-	if (ret)
-		return dev_err_probe(dev, ret, "VBUS input protection unavailable\n");
-
 	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
 	if (!priv)
 		return -ENOMEM;
+
+	connector = device_get_named_child_node(dev, "connector");
+	if (!connector)
+		return -ENODEV;
+	ret = mt6375_tcpc_check_input(dev, connector,
+				     &priv->tcpci_data.managed_pps_apdo);
+	fwnode_handle_put(connector);
+	if (ret)
+		return dev_err_probe(dev, ret, "VBUS input protection unavailable\n");
 
 	priv->dev = dev;
 	priv->tcpci_data.regmap = dev_get_regmap(dev->parent, NULL);

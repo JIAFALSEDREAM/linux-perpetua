@@ -211,6 +211,7 @@ struct tcpci;
  */
 struct tcpci_data {
 	struct regmap *regmap;
+	u32 managed_pps_apdo;
 	unsigned char TX_BUF_BYTE_x_hidden:1;
 	unsigned char auto_discharge_disconnect:1;
 	unsigned char vbus_vsafe0v:1;

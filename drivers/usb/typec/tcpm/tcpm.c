@@ -4554,7 +4554,13 @@ static unsigned int tcpm_pd_select_pps_apdo(struct tcpm_port *port)
 {
 	unsigned int i, src_ma, max_temp_mw = 0, max_op_ma, op_mw;
 	unsigned int src_pdo = 0;
+	u32 sink = port->tcpc->managed_pps_apdo;
 	u32 pdo, src;
+
+	if (sink &&
+	    (port->pps_data.req_out_volt < pdo_pps_apdo_min_voltage(sink) ||
+	     port->pps_data.req_out_volt > pdo_pps_apdo_max_voltage(sink)))
+		return 0;
 
 	for (i = 1; i < port->nr_source_caps; ++i) {
 		pdo = port->source_caps[i];
@@ -4590,6 +4596,14 @@ static unsigned int tcpm_pd_select_pps_apdo(struct tcpm_port *port)
 		port->pps_data.req_min_volt = pdo_pps_apdo_min_voltage(src);
 		port->pps_data.req_max_volt = pdo_pps_apdo_max_voltage(src);
 		port->pps_data.req_max_curr = pdo_pps_apdo_max_current(src);
+		if (sink) {
+			port->pps_data.req_min_volt = max(port->pps_data.req_min_volt,
+							  pdo_pps_apdo_min_voltage(sink));
+			port->pps_data.req_max_volt = min(port->pps_data.req_max_volt,
+							  pdo_pps_apdo_max_voltage(sink));
+			port->pps_data.req_max_curr = min(port->pps_data.req_max_curr,
+							  pdo_pps_apdo_max_current(sink));
+		}
 		port->pps_data.req_op_curr = min(port->pps_data.req_max_curr,
 						 port->pps_data.req_op_curr);
 	}
@@ -7612,6 +7626,26 @@ static int tcpm_try_role(struct typec_port *p, int role)
 	return ret;
 }
 
+static int tcpm_wait_for_aug_request(struct tcpm_port *port)
+{
+	/* The managed charger's hardware watchdog expires after five seconds. */
+	unsigned int timeout = port->tcpc->managed_pps_apdo ? 2000 : PD_AUG_PSY_CTRL_TIMEOUT;
+
+	if (wait_for_completion_timeout(&port->aug_supply_req_complete,
+					msecs_to_jiffies(timeout)))
+		return port->aug_supply_req_status;
+
+	/* An unacknowledged request must not leave this port in PPS later. */
+	if (port->tcpc->managed_pps_apdo) {
+		guard(mutex)(&port->lock);
+		if (!port->aug_supply_req_pending)
+			return port->aug_supply_req_status;
+		tcpm_set_state(port, hard_reset_state(port), 0);
+	}
+
+	return -ETIMEDOUT;
+}
+
 static int tcpm_aug_set_op_curr(struct tcpm_port *port, u16 req_op_curr_ma)
 {
 	unsigned int target_mw;
@@ -7662,11 +7696,7 @@ static int tcpm_aug_set_op_curr(struct tcpm_port *port, u16 req_op_curr_ma)
 	port->aug_supply_req_pending = true;
 	mutex_unlock(&port->lock);
 
-	if (!wait_for_completion_timeout(&port->aug_supply_req_complete,
-					 msecs_to_jiffies(PD_AUG_PSY_CTRL_TIMEOUT)))
-		ret = -ETIMEDOUT;
-	else
-		ret = port->aug_supply_req_status;
+	ret = tcpm_wait_for_aug_request(port);
 
 	goto swap_unlock;
 
@@ -7725,11 +7755,7 @@ static int tcpm_aug_set_out_volt(struct tcpm_port *port, u16 req_out_volt_mv)
 	port->aug_supply_req_pending = true;
 	mutex_unlock(&port->lock);
 
-	if (!wait_for_completion_timeout(&port->aug_supply_req_complete,
-					 msecs_to_jiffies(PD_AUG_PSY_CTRL_TIMEOUT)))
-		ret = -ETIMEDOUT;
-	else
-		ret = port->aug_supply_req_status;
+	ret = tcpm_wait_for_aug_request(port);
 
 	goto swap_unlock;
 
@@ -7783,11 +7809,7 @@ static int tcpm_pps_activate(struct tcpm_port *port, bool activate)
 	}
 	mutex_unlock(&port->lock);
 
-	if (!wait_for_completion_timeout(&port->aug_supply_req_complete,
-					 msecs_to_jiffies(PD_AUG_PSY_CTRL_TIMEOUT)))
-		ret = -ETIMEDOUT;
-	else
-		ret = port->aug_supply_req_status;
+	ret = tcpm_wait_for_aug_request(port);
 
 	goto swap_unlock;
 
@@ -8762,6 +8784,11 @@ static int tcpm_psy_set_prop(struct power_supply *psy,
 static int tcpm_psy_prop_writeable(struct power_supply *psy,
 				   enum power_supply_property psp)
 {
+	struct tcpm_port *port = power_supply_get_drvdata(psy);
+
+	if (port->tcpc->managed_pps_apdo)
+		return 0;
+
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:

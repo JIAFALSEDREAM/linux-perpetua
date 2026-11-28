@@ -853,6 +853,7 @@ struct tcpci *tcpci_register_port(struct device *dev, struct tcpci_data *data)
 
 	tcpci->dev = dev;
 	tcpci->data = data;
+	tcpci->tcpc.managed_pps_apdo = data->managed_pps_apdo;
 	tcpci->regmap = data->regmap;
 
 	tcpci->tcpc.init = tcpci_init;
