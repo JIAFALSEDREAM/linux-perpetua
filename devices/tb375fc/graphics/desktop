@@ -1,0 +1,60 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Called by tb-init after the tablet's module list has been loaded.
+set -eu
+run=/run/tb375fc-graphics
+runtime=$run/session
+export XDG_RUNTIME_DIR="$runtime"
+export LIBSEAT_BACKEND=seatd WLR_RENDERER=gles2
+
+# The KMS device has the internal DSI connector. Panthor supplies rendering.
+for retry in $(seq 1 30); do
+    for connector in /sys/class/drm/card*-DSI-*; do
+        [ -f "$connector/status" ] && [ "$(cat "$connector/status")" = connected ] || continue
+        card=${connector##*/}
+        export WLR_DRM_DEVICES=/dev/dri/${card%%-*}
+        break
+    done
+    for node in /sys/class/drm/renderD*; do
+        [ "$(basename "$(readlink "$node/device/driver" || : )")" = panthor ] || continue
+        export WLR_RENDER_DRM_DEVICE=/dev/dri/${node##*/}
+        break
+    done
+    if [ -c "${WLR_DRM_DEVICES:-/dev/null}" ] && [ -c "${WLR_RENDER_DRM_DEVICE:-/dev/null}" ] &&
+       [ -n "${WLR_DRM_DEVICES:-}" ] && [ -n "${WLR_RENDER_DRM_DEVICE:-}" ]; then
+        break
+    fi
+    sleep 1
+done
+test -c "${WLR_DRM_DEVICES:?DSI device did not appear}"
+test -c "${WLR_RENDER_DRM_DEVICE:?Panthor device did not appear}"
+
+mkdir -p "$run"
+install -d -m700 -o graphics -g graphics "$runtime"
+printf '%s\n' "$WLR_DRM_DEVICES" > "$run/kms"
+printf '%s\n' "$WLR_RENDER_DRM_DEVICE" > "$run/render"
+if [ ! -S /run/udev/control ]; then
+    udevd --daemon
+fi
+udevadm trigger --action=add --subsystem-match=input
+udevadm trigger --action=add --subsystem-match=drm
+udevadm settle --timeout=10
+
+seatd -g video > "$run/seatd.log" 2>&1 &
+seat=$!
+cleanup() {
+    kill "$seat" 2>/dev/null || :
+    wait "$seat" 2>/dev/null || :
+    chvt 1 || :
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+for retry in $(seq 1 50); do
+    [ ! -S /run/seatd.sock ] || break
+    kill -0 "$seat"
+    sleep 0.1
+done
+test -S /run/seatd.sock
+chvt 2
+# BusyBox su preserves the selected DRM devices and the runtime directory.
+su -s /bin/sh graphics -c 'exec sway -d -c /etc/tb375fc/sway.conf' > "$run/sway.log" 2>&1

@@ -1,0 +1,127 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Run from a detached session, with stdout/stderr redirected to a file in /run.
+set -eu
+set -o pipefail
+run=/run/tb375fc-graphics
+bin=/usr/libexec/tb375fc
+rtc=/sys/class/rtc/rtc0
+stats=/sys/power/suspend_stats
+udc=/sys/kernel/config/usb_gadget/perpetua/UDC
+case "${1:-}" in
+    '') rounds='';;
+    --suspend) rounds='15 60';;
+    *) exit 2;;
+esac
+
+for retry in $(seq 1 30); do
+    for socket in "$run"/session/sway-ipc.*.sock; do
+        [ -S "$socket" ] && break 2
+    done
+    sleep 1
+done
+test -S "$socket"
+kms=$(cat "$run/kms")
+render=$(cat "$run/render")
+kms_state=/sys/kernel/debug/dri/${kms##*card}/state
+boot=$(cat /proc/sys/kernel/random/boot_id)
+awk '$2 == "/" && $3 == "squashfs" && $4 ~ /^ro(,|$)/ { mounted=1 }
+     END { exit !mounted }' /proc/mounts
+test "$(basename "$(readlink "/sys/class/drm/${render##*/}/device/driver")")" = panthor
+printf 'boot=%s kms=%s render=%s\n' "$boot" "$kms" "$render"
+
+ipc() {
+    timeout 8 swaymsg --socket "$socket" --raw "$@"
+}
+
+outputs=$(ipc --type get_outputs)
+output=$(printf '%s\n' "$outputs" | jq -er '.[] | select(.active and (.name | startswith("DSI-"))) | .name')
+refresh() {
+    local requested=$1
+    local mhz hz
+    mhz=$(printf '%s\n' "$outputs" | jq -er --arg name "$output" --argjson wanted "$requested" '
+        .[] | select(.name == $name) | .modes[] |
+        select(.width == 2944 and .height == 1840 and
+            (.refresh > ($wanted - 2) * 1000) and (.refresh < ($wanted + 2) * 1000)) |
+        .refresh')
+    hz=$(awk -v mhz="$mhz" 'BEGIN { printf "%.3f", mhz / 1000 }')
+    ipc "output $output mode 2944x1840@${hz}Hz" | jq -e 'all(.[]; .success)' >/dev/null
+    ipc --type get_outputs | jq -e --arg name "$output" --argjson mhz "$mhz" '
+        .[] | select(.name == $name) | .current_mode |
+        select(.width == 2944 and .height == 1840 and .refresh == $mhz)'
+    rate=$(timeout 6 "$bin/vblank-check" "$kms")
+    printf '%s\n' "$rate"
+    printf '%s\n' "$rate" | awk -v n="$requested" '$4 > n - 2 && $4 < n + 2 { ok=1 } END { exit !ok }'
+    grep -m1 -E '^[[:space:]]+fb=[1-9][0-9]*$' "$kms_state"
+}
+
+apps() {
+    grep -m1 -E 'GL renderer:.*Mali-G615' "$run/sway.log"
+    ipc --type get_tree | jq -e 'any(recurse(.nodes[], .floating_nodes[]); .app_id == "foot")' >/dev/null
+    for hz in 120 144 120; do
+        refresh "$hz"
+        gles=$(timeout 15 "$bin/gles-check" "$render")
+        printf '%s\n' "$gles"
+        printf '%s\n' "$gles" | grep -qE '^version=OpenGL ES .*Mesa 26\.3\.1'
+        PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1 timeout 20 "$bin/vk-check"
+        printf 'DESKTOP_GLES_VULKAN_PASS %s Hz\n' "$hz"
+    done
+}
+
+alarm_set=0
+controller=
+suspend_test=
+sleep_mode=
+restore() {
+    if [ "$alarm_set" = 1 ]; then echo 0 > "$rtc/wakealarm" || :; fi
+    if [ -n "$controller" ] && [ -z "$(cat "$udc")" ]; then
+        echo "$controller" > "$udc" || :
+    fi
+    if [ -n "$sleep_mode" ]; then echo "$sleep_mode" > /sys/power/mem_sleep || :; fi
+    if [ -n "$suspend_test" ]; then echo "$suspend_test" > /sys/power/pm_test || :; fi
+}
+trap 'restore; refresh 120 >/dev/null 2>&1 || :' EXIT
+trap '' HUP
+trap 'exit 1' INT TERM
+apps
+if [ -n "$rounds" ]; then
+    controller=$(cat "$udc")
+    test "$controller" = 11201000.usb
+    test -z "$(cat "$rtc/wakealarm")"
+    sleep_mode=$(sed -n 's/.*\[\([^]]*\)\].*/\1/p' /sys/power/mem_sleep)
+    suspend_test=$(sed -n 's/.*\[\([^]]*\)\].*/\1/p' /sys/power/pm_test)
+    echo s2idle > /sys/power/mem_sleep
+    echo none > /sys/power/pm_test
+fi
+rtc_irq_count() {
+    awk '/rtc@580$/ {
+        for (i=2; i<=NF && $i ~ /^[0-9]+$/; i++) count += $i
+        print count + 0
+        found=1
+    } END { exit !found }' /proc/interrupts
+}
+for seconds in $rounds; do
+    success=$(cat "$stats/success")
+    failures=$(cat "$stats/fail")
+    interrupts=$(rtc_irq_count)
+    echo "entering s2idle for ${seconds}s, success=$success fail=$failures rtc_irq=$interrupts"
+    echo '' > "$udc"
+    sleep 2
+    alarm_set=1
+    before=$(cat "$rtc/since_epoch")
+    echo "+$seconds" > "$rtc/wakealarm"
+    echo mem > /sys/power/state
+    elapsed=$(($(cat "$rtc/since_epoch") - before))
+    echo 0 > "$rtc/wakealarm"
+    alarm_set=0
+    echo "$controller" > "$udc"
+    test "$(cat /proc/sys/kernel/random/boot_id)" = "$boot"
+    test "$(cat "$stats/success")" -eq "$((success + 1))"
+    test "$(cat "$stats/fail")" -eq "$failures"
+    test "$(rtc_irq_count)" -gt "$interrupts"
+    test "$elapsed" -ge "$((seconds - 2))"
+    printf 'RTC_RESUME_PASS %s s (RTC elapsed %s s)\n' "$seconds" "$elapsed"
+    apps
+done
+dmesg | grep -E 'panthor|GPUEB|PM: suspend|Restarting tasks' | tail -30
+echo GRAPHICS_PASS
