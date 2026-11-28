@@ -144,11 +144,14 @@ enum scpsys_rtff_type {
  * enum scpsys_mtcmos_type - Type of power domain controller
  * @SCPSYS_MTCMOS_TYPE_DIRECT_CTL: Power domains are controlled with direct access
  * @SCPSYS_MTCMOS_TYPE_HW_VOTER:   Hardware-assisted voted power domain control
+ * @SCPSYS_MTCMOS_TYPE_MIXED:      Both in one controller: the domain ids index
+ *                                 both tables, and each domain is in one of them
  * @SCPSYS_MTCMOS_TYPE_MAX:        Number of supported power domain types
  */
 enum scpsys_mtcmos_type {
 	SCPSYS_MTCMOS_TYPE_DIRECT_CTL = 0,
 	SCPSYS_MTCMOS_TYPE_HW_VOTER,
+	SCPSYS_MTCMOS_TYPE_MIXED,
 	SCPSYS_MTCMOS_TYPE_MAX
 };
 

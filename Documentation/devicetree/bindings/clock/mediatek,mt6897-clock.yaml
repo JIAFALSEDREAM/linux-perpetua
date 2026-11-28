@@ -34,10 +34,14 @@ properties:
           - mediatek,mt6897-imp-iic-wrap-es
           - mediatek,mt6897-imp-iic-wrap-n
           - mediatek,mt6897-imp-iic-wrap-s
+          - mediatek,mt6897-mminfra
           - mediatek,mt6897-pericfg-ao
           - mediatek,mt6897-pextpcfg-ao
           - mediatek,mt6897-ufscfg-ao
           - mediatek,mt6897-ufscfg-pdn
+          - mediatek,mt6897-vdecsys
+          - mediatek,mt6897-vdecsys-soc
+          - mediatek,mt6897-vlpckgen
       - const: syscon
 
   reg:
@@ -67,7 +71,9 @@ allOf:
       properties:
         compatible:
           contains:
-            const: mediatek,mt6897-pericfg-ao
+            enum:
+              - mediatek,mt6897-mminfra
+              - mediatek,mt6897-pericfg-ao
     then:
       required:
         - mediatek,hardware-voter

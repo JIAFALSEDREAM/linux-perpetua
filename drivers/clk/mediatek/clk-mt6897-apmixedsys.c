@@ -29,6 +29,23 @@
 #define APLL2_CON2		0x0344
 #define APLL2_CON4		0x034c
 
+#define MAINPLL_CON0		0x0350
+#define MAINPLL_CON1		0x0354
+#define IMGPLL_CON0		0x0370
+#define IMGPLL_CON1		0x0374
+#define TVDPLL_CON0		0x0248
+#define TVDPLL_CON1		0x024c
+#define UNIVPLL_CON0		0x0308
+#define UNIVPLL_CON1		0x030c
+#define MMPLL_CON0		0x03a0
+#define MMPLL_CON1		0x03a4
+
+#define HWV_PLL_SET		0x0190
+#define HWV_PLL_CLR		0x0194
+#define HWV_PLL_DONE		0x140c
+#define HWV_PLL_SET_STA		0x1464
+#define HWV_PLL_CLR_STA		0x1468
+
 #define MT6897_PLL_FMAX		(3800UL * MHZ)
 #define MT6897_PLL_FMIN		(1500UL * MHZ)
 #define MT6897_INTEGER_BITS	8
@@ -55,8 +72,41 @@
 		.pcwibits = MT6897_INTEGER_BITS,				\
 	}
 
-/* The AFE owns the audio PLLs. Other PLLs have firmware-owned users. */
+#define PLL_HWV(_id, _name, _reg, _flags, _pd_reg, _pd_shift,	\
+		_pcw_reg, _pcw_shift, _pcwbits, _hwv_shift) {	\
+		.id = _id,					\
+		.name = _name,					\
+		.reg = _reg,					\
+		.flags = _flags,				\
+		.fmax = MT6897_PLL_FMAX,			\
+		.fmin = MT6897_PLL_FMIN,			\
+		.pd_reg = _pd_reg,				\
+		.pd_shift = _pd_shift,				\
+		.pcw_reg = _pcw_reg,				\
+		.pcw_shift = _pcw_shift,			\
+		.pcwbits = _pcwbits,				\
+		.pcwibits = MT6897_INTEGER_BITS,		\
+		.hwv_set_ofs = HWV_PLL_SET,			\
+		.hwv_clr_ofs = HWV_PLL_CLR,			\
+		.hwv_done_ofs = HWV_PLL_DONE,			\
+		.hwv_set_sta_ofs = HWV_PLL_SET_STA,		\
+		.hwv_clr_sta_ofs = HWV_PLL_CLR_STA,		\
+		.hwv_shift = _hwv_shift,			\
+		.ops = &mtk_pll_hwv_ops,			\
+	}
+
 static const struct mtk_pll_data apmixed_plls[] = {
+	/* Firmware and fixed-rate peripheral clocks also use these PLLs. */
+	PLL_HWV(CLK_APMIXED_MAINPLL, "mainpll", MAINPLL_CON0, PLL_AO,
+		MAINPLL_CON1, 24, MAINPLL_CON1, 0, 22, 0),
+	PLL_HWV(CLK_APMIXED_UNIVPLL, "univpll", UNIVPLL_CON0, PLL_AO,
+		UNIVPLL_CON1, 24, UNIVPLL_CON1, 0, 22, 1),
+	PLL_HWV(CLK_APMIXED_MMPLL, "mmpll", MMPLL_CON0, PLL_AO,
+		MMPLL_CON1, 24, MMPLL_CON1, 0, 22, 2),
+	PLL_HWV(CLK_APMIXED_TVDPLL, "tvdpll", TVDPLL_CON0, 0,
+		TVDPLL_CON1, 24, TVDPLL_CON1, 0, 22, 3),
+	PLL_HWV(CLK_APMIXED_IMGPLL, "imgpll", IMGPLL_CON0, 0,
+		IMGPLL_CON1, 24, IMGPLL_CON1, 0, 22, 4),
 	PLL(CLK_APMIXED_APLL1, "apll1", APLL1_CON0, APLL1_CON4, 0, 0,
 	    APLL1_CON1, 24, APLL1_TUNER_CON0, AP_PLL_CON3, 0,
 	    APLL1_CON2, 0, 32),
@@ -71,7 +121,7 @@ static int clk_mt6897_apmixed_probe(struct platform_device *pdev)
 	struct clk_hw_onecell_data *clk_data;
 	int r;
 
-	clk_data = mtk_alloc_clk_data(CLK_APMIXED_APLL2 + 1);
+	clk_data = mtk_alloc_clk_data(CLK_APMIXED_IMGPLL + 1);
 	if (!clk_data)
 		return -ENOMEM;
 

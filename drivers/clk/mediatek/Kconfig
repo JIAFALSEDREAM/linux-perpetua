@@ -383,6 +383,19 @@ config COMMON_CLK_MT6897
 	  This driver supports the audio PLLs, muxes and peripheral bus gates
 	  on the MediaTek MT6897 (Dimensity 8300).
 
+config COMMON_CLK_MT6897_MMINFRA
+	tristate "Clock driver for MediaTek MT6897 multimedia infrastructure"
+	depends on COMMON_CLK_MT6897
+	help
+	  Clocks for MMINFRA and the DVFSRC selector in the VLP clock block.
+
+config COMMON_CLK_MT6897_VDECSYS
+	tristate "Clock driver for MediaTek MT6897 video decoder"
+	depends on COMMON_CLK_MT6897
+	help
+	  Clock gates for the video decoder front end and core. These
+	  gates can only be accessed with their power domain enabled.
+
 config COMMON_CLK_MT6897_IMP_IIC_WRAP
 	tristate "Clock driver for MediaTek MT6897 imp_iic_wrap"
 	depends on COMMON_CLK_MT6897

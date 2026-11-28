@@ -36,6 +36,8 @@ obj-$(CONFIG_COMMON_CLK_MT6797_VDECSYS) += clk-mt6797-vdec.o
 obj-$(CONFIG_COMMON_CLK_MT6797_VENCSYS) += clk-mt6797-venc.o
 obj-$(CONFIG_COMMON_CLK_MT6897) += clk-mt6897-apmixedsys.o clk-mt6897-topckgen.o \
 				   clk-mt6897-peri_ao.o
+obj-$(CONFIG_COMMON_CLK_MT6897_MMINFRA) += clk-mt6897-mminfra.o
+obj-$(CONFIG_COMMON_CLK_MT6897_VDECSYS) += clk-mt6897-vdec.o
 obj-$(CONFIG_COMMON_CLK_MT6897_IMP_IIC_WRAP) += clk-mt6897-imp_iic_wrap.o
 obj-$(CONFIG_COMMON_CLK_MT2701) += clk-mt2701.o
 obj-$(CONFIG_COMMON_CLK_MT2701_AUDSYS) += clk-mt2701-aud.o

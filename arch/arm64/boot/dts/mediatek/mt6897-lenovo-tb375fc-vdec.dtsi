@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+
+#include <dt-bindings/clock/mediatek,mt6897-clock.h>
+#include <dt-bindings/memory/mediatek,mt6897-memory-port.h>
+#include <dt-bindings/power/mediatek,mt6897-power.h>
+
+/ {
+	reserved-memory {
+		/* LK loads the signed VCP firmware in this region on 082. */
+		vcp_firmware: memory@beb00000 {
+			reg = <0 0xbeb00000 0 0x800000>;
+			no-map;
+		};
+	};
+};
+
+&vcp {
+	memory-region = <&vcp_firmware>;
+	status = "okay";
+};
+
+&{/soc} {
+	vdec: video-codec@16000000 {
+		compatible = "mediatek,mt6897-vcodec-dec";
+		reg = <0 0x16000000 0 0x1000>,
+		      <0 0x1602f000 0 0x1000>,
+		      <0 0x16020000 0 0x1000>,
+		      <0 0x16021000 0 0x1000>,
+		      <0 0x16023000 0 0x1000>,
+		      <0 0x16025000 0 0x4000>,
+		      <0 0x16010000 0 0x1000>,
+		      <0 0x16011000 0 0x400>,
+		      <0 0x1600f000 0 0x1000>,
+		      <0 0x16004000 0 0x1000>,
+		      <0 0x16012000 0 0x1000>,
+		      <0 0x16022000 0 0x1000>,
+		      <0 0x16015800 0 0x1000>;
+		reg-names = "base", "sys", "vld", "mc", "mv", "misc",
+			    "lat-misc", "lat-vld", "soc-gcon",
+			    "racing-ctrl", "lat-avc-vld", "avc-vld",
+			    "av1-vld";
+		interrupts = <GIC_SPI 701 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 704 IRQ_TYPE_LEVEL_HIGH 0>;
+		interrupt-names = "core", "lat";
+		clocks = <&vdecsys_soc CLK_VDE1_VDEC_CKEN>,
+			 <&vdecsys_soc CLK_VDE1_LAT_CKEN>,
+			 <&vdecsys CLK_VDE2_VDEC_CKEN>,
+			 <&topckgen CLK_TOP_VDEC>,
+			 <&topckgen CLK_TOP_IMGPLL_D2>;
+		clock-names = "soc", "lat", "core", "sel", "pll";
+		power-domains = <&spm MT6897_POWER_DOMAIN_VDE0>,
+				<&spm MT6897_POWER_DOMAIN_VDE1>;
+		power-domain-names = "lat", "core";
+		iommus = <&mdp_iommu M4U_PORT_L4_HW_VDEC_MC_EXT>,
+			 <&mdp_iommu M4U_PORT_L4_HW_VDEC_UFO_EXT>,
+			 <&mdp_iommu M4U_PORT_L4_HW_VDEC_PP_EXT>,
+			 <&mdp_iommu M4U_PORT_L4_HW_VDEC_UFO_ENC_EXT>,
+			 <&mdp_iommu M4U_PORT_L4_HW_VDEC_PRED_RD_EXT>,
+			 <&mdp_iommu M4U_PORT_L4_HW_VDEC_PRED_WR_EXT>,
+			 <&mdp_iommu M4U_PORT_L4_HW_VDEC_PPWRAP_EXT>,
+			 <&mdp_iommu M4U_PORT_L4_HW_VDEC_TILE_EXT>,
+			 <&mdp_iommu M4U_PORT_L4_HW_VDEC_VLD_EXT>,
+			 <&mdp_iommu M4U_PORT_L4_HW_VDEC_VLD2_EXT>,
+			 <&mdp_iommu M4U_PORT_L4_HW_VDEC_AVC_MV_EXT>;
+		mediatek,vcp = <&vcp>;
+		mediatek,dvfsrc = <&dvfsrc>;
+
+		lat {
+			compatible = "mediatek,mt6897-vcodec-dec-lat";
+			iommus = <&disp_iommu M4U_PORT_L5_HW_VDEC_LAT0_VLD_EXT>,
+				 <&disp_iommu M4U_PORT_L5_HW_VDEC_LAT0_VLD2_EXT>,
+				 <&disp_iommu M4U_PORT_L5_HW_VDEC_LAT0_AVC_MV_EXT>,
+				 <&disp_iommu M4U_PORT_L5_HW_VDEC_LAT0_MC_EXT>,
+				 <&disp_iommu M4U_PORT_L5_HW_VDEC_LAT0_PRED_RD_EXT>,
+				 <&disp_iommu M4U_PORT_L5_HW_VDEC_LAT0_TILE_EXT>,
+				 <&disp_iommu M4U_PORT_L5_HW_VDEC_LAT0_WDMA_EXT>,
+				 <&disp_iommu M4U_PORT_L5_HW_VDEC_LAT0_UFO_ENC_EXT>,
+				 <&disp_iommu M4U_PORT_L5_HW_VDEC_LAT0_UFO_ENC_C_EXT>;
+		};
+	};
+
+	/*
+	 * Video decoder front end. The larb answers only while the VDE0
+	 * domain is on; its clocks are the gates of the front end.
+	 */
+	larb5: larb@1600d000 {
+		compatible = "mediatek,mt6897-smi-larb";
+		reg = <0 0x1600d000 0 0x1000>;
+		mediatek,larb-id = <5>;
+		mediatek,smi = <&smi_disp_common>;
+		clocks = <&vdecsys_soc CLK_VDE1_VDEC_CKEN>,
+			 <&vdecsys_soc CLK_VDE1_LAT_CKEN>;
+		clock-names = "apb", "smi";
+		power-domains = <&spm MT6897_POWER_DOMAIN_VDE0>;
+	};
+
+	vdecsys_soc: clock-controller@1600f000 {
+		compatible = "mediatek,mt6897-vdecsys-soc", "syscon";
+		reg = <0 0x1600f000 0 0x1000>;
+		#clock-cells = <1>;
+	};
+
+	/*
+	 * Video decoder core. The larb answers only while the VDE1
+	 * domain is on, and its clock is the gate of the core.
+	 */
+	larb4: larb@1602e000 {
+		compatible = "mediatek,mt6897-smi-larb";
+		reg = <0 0x1602e000 0 0x1000>;
+		mediatek,larb-id = <4>;
+		mediatek,smi = <&smi_mdp_common>;
+		clocks = <&vdecsys CLK_VDE2_VDEC_CKEN>,
+			 <&vdecsys CLK_VDE2_VDEC_CKEN>;
+		clock-names = "apb", "smi";
+		power-domains = <&spm MT6897_POWER_DOMAIN_VDE1>;
+	};
+
+	vdecsys: clock-controller@1602f000 {
+		compatible = "mediatek,mt6897-vdecsys", "syscon";
+		reg = <0 0x1602f000 0 0x1000>;
+		#clock-cells = <1>;
+	};
+
+	dvfsrc: system-controller@1c00f000 {
+		compatible = "mediatek,mt6897-dvfsrc";
+		reg = <0 0x1c00f000 0 0x1000>;
+		clocks = <&vlpckgen CLK_VLP_DVFSRC>;
+	};
+};
+
+&mdp_iommu {
+	/delete-property/ mediatek,smi;
+	mediatek,larbs = <&larb4>;
+};
+
+&disp_iommu {
+	/delete-property/ mediatek,smi;
+	mediatek,larbs = <&larb5>;
+};
+
+&spm {
+	power-domain@MT6897_POWER_DOMAIN_MM_INFRA {
+		power-domain@MT6897_POWER_DOMAIN_VDE0 {
+			reg = <MT6897_POWER_DOMAIN_VDE0>;
+			clocks = <&topckgen CLK_TOP_VDEC>;
+			clock-names = "vde";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			#power-domain-cells = <1>;
+
+			power-domain@MT6897_POWER_DOMAIN_VDE1 {
+				reg = <MT6897_POWER_DOMAIN_VDE1>;
+				clocks = <&topckgen CLK_TOP_VDEC>;
+				clock-names = "vde1";
+				#power-domain-cells = <0>;
+			};
+		};
+	};
+};

@@ -24,6 +24,8 @@
 #define DVFSRC_TGT_LEVEL_IDLE		0x00
 #define DVFSRC_V1_LEVEL_CURRENT_LEVEL	GENMASK(31, 16)
 
+#define DVFSRC_V3_LEVEL_CURRENT_LEVEL	GENMASK(5, 0)
+
 #define DVFSRC_V4_LEVEL_TARGET_LEVEL	GENMASK(15, 8)
 #define DVFSRC_V4_LEVEL_TARGET_PRESENT	BIT(16)
 
@@ -91,6 +93,8 @@ struct dvfsrc_soc_data {
 	const int *regs;
 	const u8 *bw_units;
 	const bool has_emi_ddr;
+	/* Nothing asks for a level yet: leave the top level, which the firmware holds from init */
+	const bool keep_boot_level;
 	const struct dvfsrc_opp_desc *opps_desc;
 	u32 (*calc_dram_bw)(struct mtk_dvfsrc *dvfsrc, enum mtk_dvfsrc_bw_type type, u64 bw);
 	u32 (*get_target_level)(struct mtk_dvfsrc *dvfsrc);
@@ -183,6 +187,17 @@ static const int dvfsrc_mt8196_regs[] = {
 	[DVFSRC_SW_EMI_BW] = 0x60c,
 	[DVFSRC_TARGET_GEAR] = 0x6ac,
 	[DVFSRC_GEAR_INFO_H] = 0x6b0,
+};
+
+static const int dvfsrc_mt6897_regs[] = {
+	[DVFSRC_BASIC_CONTROL] = 0x0,
+	[DVFSRC_SW_REQ] = 0x18,
+	[DVFSRC_VCORE] = 0x80,
+	[DVFSRC_SW_BW] = 0x1e8,
+	[DVFSRC_SW_PEAK_BW] = 0x1f4,
+	[DVFSRC_SW_HRT_BW] = 0x20c,
+	[DVFSRC_LEVEL] = 0x5f0,
+	[DVFSRC_TARGET_LEVEL] = 0x5f0,
 };
 
 static const struct dvfsrc_opp *dvfsrc_get_current_opp(struct mtk_dvfsrc *dvfsrc)
@@ -319,6 +334,19 @@ static u32 dvfsrc_get_target_level_v4(struct mtk_dvfsrc *dvfsrc)
 
 	if (val & DVFSRC_V4_LEVEL_TARGET_PRESENT)
 		return FIELD_GET(DVFSRC_V4_LEVEL_TARGET_LEVEL, val) + 1;
+	return 0;
+}
+
+/* The level register counts from the highest level, in its low bits */
+static u32 dvfsrc_get_current_level_v3(struct mtk_dvfsrc *dvfsrc)
+{
+	u32 val = dvfsrc_readl(dvfsrc, DVFSRC_LEVEL);
+	u32 level = FIELD_GET(DVFSRC_V3_LEVEL_CURRENT_LEVEL, val) + 1;
+
+	if (level <= dvfsrc->curr_opps->num_opp)
+		return dvfsrc->curr_opps->num_opp - level;
+
+	/* Zero for an invalid level */
 	return 0;
 }
 
@@ -691,6 +719,14 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(&pdev->dev, ret, "Failed to populate child devices\n");
 
+	/*
+	 * The init call leaves the top level in force until the start call.
+	 * With nobody to ask for a level, the start call would send voltage
+	 * and memory clock to the bottom.
+	 */
+	if (dvfsrc->dvd->keep_boot_level)
+		return 0;
+
 	/* Everything is set up - make it run! */
 	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_START,
 		      0, 0, 0, 0, 0, 0, &ares);
@@ -749,6 +785,78 @@ static const struct dvfsrc_soc_data mt6893_data = {
 	.wait_for_opp_level = dvfsrc_wait_for_opp_level_v2,
 	.wait_for_vcore_level = dvfsrc_wait_for_vcore_level_v1,
 	.bw_max_constraints = dvfsrc_bw_max_constr_v2,
+	.bw_min_constraints = dvfsrc_bw_min_constr_none,
+};
+
+/* The pairs of voltage level and memory level, from the vendor driver: LPDDR5X, then LPDDR5 */
+static const struct dvfsrc_opp dvfsrc_opp_mt6897_lp5x[] = {
+	{ 0, 0 }, { 1, 0 }, { 2, 0 }, { 3, 0 }, { 4, 0 }, { 5, 0 },
+	{ 0, 1 }, { 1, 1 }, { 2, 1 }, { 3, 1 }, { 4, 1 }, { 5, 1 },
+	{ 0, 2 }, { 1, 2 }, { 2, 2 }, { 3, 2 }, { 4, 2 }, { 5, 2 },
+	{ 0, 3 }, { 1, 3 }, { 2, 3 }, { 3, 3 }, { 4, 3 }, { 5, 3 },
+	{ 1, 4 }, { 2, 4 }, { 3, 4 }, { 4, 4 }, { 5, 4 },
+	{ 2, 5 }, { 3, 5 }, { 4, 5 }, { 5, 5 },
+	{ 3, 6 }, { 4, 6 }, { 5, 6 },
+	{ 4, 7 }, { 5, 7 },
+	{ 4, 7 }, { 5, 8 },
+	{ 4, 7 }, { 5, 9 },
+};
+
+static const struct dvfsrc_opp dvfsrc_opp_mt6897_lp5[] = {
+	{ 0, 0 }, { 1, 0 }, { 2, 0 }, { 3, 0 }, { 4, 0 }, { 5, 0 },
+	{ 0, 1 }, { 1, 1 }, { 2, 1 }, { 3, 1 }, { 4, 1 }, { 5, 1 },
+	{ 0, 2 }, { 1, 2 }, { 2, 2 }, { 3, 2 }, { 4, 2 }, { 5, 2 },
+	{ 0, 3 }, { 1, 3 }, { 2, 3 }, { 3, 3 }, { 4, 3 }, { 5, 3 },
+	{ 1, 4 }, { 2, 4 }, { 3, 4 }, { 4, 4 }, { 5, 4 },
+	{ 2, 5 }, { 3, 5 }, { 4, 5 }, { 5, 5 },
+	{ 3, 6 }, { 4, 6 }, { 5, 6 },
+	{ 4, 7 }, { 5, 7 },
+	{ 4, 8 }, { 5, 8 },
+	{ 4, 9 }, { 5, 9 },
+};
+
+static const struct dvfsrc_opp_desc dvfsrc_opp_mt6897_desc[] = {
+	[0] = {
+		.opps = dvfsrc_opp_mt6897_lp5x,
+		.num_opp = ARRAY_SIZE(dvfsrc_opp_mt6897_lp5x),
+	},
+	[1] = {
+		.opps = dvfsrc_opp_mt6897_lp5,
+		.num_opp = ARRAY_SIZE(dvfsrc_opp_mt6897_lp5),
+	}
+};
+
+/* 100 Mbit/s for the average and the peak, 30 Mbit/s for the hard real time part */
+static const u8 mt6897_bw_units[] = {
+	[DVFSRC_BW_AVG] = 100,
+	[DVFSRC_BW_PEAK] = 100,
+	[DVFSRC_BW_HRT] = 30,
+};
+
+static const u32 dvfsrc_bw_max_constr_v3[DVFSRC_BW_MAX] = {
+	[DVFSRC_BW_AVG] = 1023,
+	[DVFSRC_BW_PEAK] = 1023,
+	[DVFSRC_BW_HRT] = 1023,
+};
+
+static const struct dvfsrc_soc_data mt6897_data = {
+	.opps_desc = dvfsrc_opp_mt6897_desc,
+	.regs = dvfsrc_mt6897_regs,
+	.bw_units = mt6897_bw_units,
+	.keep_boot_level = true,
+	.calc_dram_bw = dvfsrc_calc_dram_bw_v4,
+	.get_target_level = dvfsrc_get_target_level_v4,
+	.get_current_level = dvfsrc_get_current_level_v3,
+	.get_vcore_level = dvfsrc_get_vcore_level_v2,
+	.get_vscp_level = dvfsrc_get_vscp_level_v2,
+	.set_dram_bw = dvfsrc_set_dram_bw_v1,
+	.set_dram_peak_bw = dvfsrc_set_dram_peak_bw_v1,
+	.set_dram_hrt_bw = dvfsrc_set_dram_hrt_bw_v1,
+	.set_vcore_level = dvfsrc_set_vcore_level_v2,
+	.set_vscp_level = dvfsrc_set_vscp_level_v2,
+	.wait_for_opp_level = dvfsrc_wait_for_opp_level_v2,
+	.wait_for_vcore_level = dvfsrc_wait_for_vcore_level_v1,
+	.bw_max_constraints = dvfsrc_bw_max_constr_v3,
 	.bw_min_constraints = dvfsrc_bw_min_constr_none,
 };
 
@@ -857,6 +965,7 @@ static const struct dvfsrc_soc_data mt8196_data = {
 
 static const struct of_device_id mtk_dvfsrc_of_match[] = {
 	{ .compatible = "mediatek,mt6893-dvfsrc", .data = &mt6893_data },
+	{ .compatible = "mediatek,mt6897-dvfsrc", .data = &mt6897_data },
 	{ .compatible = "mediatek,mt8183-dvfsrc", .data = &mt8183_data },
 	{ .compatible = "mediatek,mt8195-dvfsrc", .data = &mt8195_data },
 	{ .compatible = "mediatek,mt8196-dvfsrc", .data = &mt8196_data },

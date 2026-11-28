@@ -240,7 +240,7 @@
 			stock-model = "MT8792";
 			mediatek,keep-boot-tag;
 			mediatek,keep-devinfo;
-			require-firmware-reservation = <&consys>, <&wifi>;
+			require-firmware-reservation = <&consys>, <&wifi>, <&vcp>;
 			stock-bootargs = "lenovoraw_backup_size=0";
 			stock-string = "/product_region", "region", "PRC";
 		};
@@ -464,3 +464,5 @@
 
 #include "mt6897-lenovo-tb375fc-thermal.dtsi"
 #include "mt6897-lenovo-tb375fc-audio.dtsi"
+#include "mt6897-lenovo-tb375fc-media-shared.dtsi"
+#include "mt6897-lenovo-tb375fc-vdec.dtsi"

@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+#include <dt-bindings/memory/mediatek,mt6897-memory-port.h>
+
+&{/soc} {
+	vlpckgen: clock-controller@1c013000 {
+		compatible = "mediatek,mt6897-vlpckgen", "syscon";
+		reg = <0 0x1c013000 0 0x1000>;
+		#clock-cells = <1>;
+	};
+
+	mminfra: clock-controller@1e800000 {
+		compatible = "mediatek,mt6897-mminfra", "syscon";
+		reg = <0 0x1e800000 0 0x1000>;
+		mediatek,hardware-voter = <&hwv>;
+		#clock-cells = <1>;
+	};
+
+	smi_disp_common: smi@1e801000 {
+		compatible = "mediatek,mt6897-smi-common";
+		reg = <0 0x1e801000 0 0x1000>;
+		clocks = <&mminfra CLK_MMINFRA_GCE_D>,
+			 <&mminfra CLK_MMINFRA_GCE_M>,
+			 <&mminfra CLK_MMINFRA_SMI>,
+			 <&mminfra CLK_MMINFRA_GCE_26M>;
+		clock-names = "apb", "smi", "gals0", "gals1";
+		power-domains = <&spm MT6897_POWER_DOMAIN_MM_INFRA>;
+	};
+
+	disp_iommu: iommu@1e802000 {
+		compatible = "mediatek,mt6897-iommu-disp";
+		reg = <0 0x1e802000 0 0x1000>;
+		interrupts = <GIC_SPI 442 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mminfra CLK_MMINFRA_SMI>;
+		clock-names = "bclk";
+		power-domains = <&spm MT6897_POWER_DOMAIN_MM_INFRA>;
+		mediatek,smi = <&smi_disp_common>;
+		#iommu-cells = <1>;
+	};
+
+	smi_mdp_common: smi@1e80f000 {
+		compatible = "mediatek,mt6897-smi-common";
+		reg = <0 0x1e80f000 0 0x1000>;
+		clocks = <&mminfra CLK_MMINFRA_GCE_D>,
+			 <&mminfra CLK_MMINFRA_GCE_M>,
+			 <&mminfra CLK_MMINFRA_SMI>,
+			 <&mminfra CLK_MMINFRA_GCE_26M>;
+		clock-names = "apb", "smi", "gals0", "gals1";
+		power-domains = <&spm MT6897_POWER_DOMAIN_MM_INFRA>;
+	};
+
+	mdp_iommu: iommu@1e810000 {
+		compatible = "mediatek,mt6897-iommu-mdp";
+		reg = <0 0x1e810000 0 0x1000>;
+		interrupts = <GIC_SPI 447 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mminfra CLK_MMINFRA_SMI>;
+		clock-names = "bclk";
+		power-domains = <&spm MT6897_POWER_DOMAIN_MM_INFRA>;
+		mediatek,smi = <&smi_mdp_common>;
+		#iommu-cells = <1>;
+	};
+
+	vcp: vcp@1ea00000 {
+		compatible = "mediatek,mt6897-vcp";
+		reg = <0 0x1ea00000 0 0x40000>,
+		      <0 0x1ec24000 0 0x1000>,
+		      <0 0x1ec30000 0 0x1000>,
+		      <0 0x1ecfb000 0 0x110>,
+		      <0 0x1ecfc000 0 0x110>,
+		      <0 0x1ecfd000 0 0x110>,
+		      <0 0x1ecfe000 0 0x110>,
+		      <0 0x1ecff000 0 0x110>;
+		reg-names = "sram", "cfg", "core0", "mbox0", "mbox1", "mbox2",
+			    "mbox3", "mbox4";
+		interrupts = <GIC_SPI 857 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 859 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 860 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 861 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 862 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 863 IRQ_TYPE_LEVEL_HIGH 0>;
+		interrupt-names = "wdt", "mbox0", "mbox1", "mbox2", "mbox3", "mbox4";
+		clocks = <&topckgen CLK_TOP_MMUP>,
+			 <&topckgen CLK_TOP_MAINPLL_D3>, <&clk26m>;
+		clock-names = "mmup-sel", "mmup-clk", "mmup-26m";
+		power-domains = <&spm MT6897_POWER_DOMAIN_MM_PROC_DORMANT>;
+		iommus = <&mdp_iommu M4U_PORT_L31_VIDEO_UP>;
+	};
+};
+&spm {
+	mediatek,hardware-voter = <&hwv>;
+
+	power-domain@MT6897_POWER_DOMAIN_MM_INFRA {
+		reg = <MT6897_POWER_DOMAIN_MM_INFRA>;
+		clocks = <&topckgen CLK_TOP_MMINFRA>;
+		clock-names = "mm_infra";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		#power-domain-cells = <1>;
+
+		power-domain@MT6897_POWER_DOMAIN_MM_PROC_DORMANT {
+			reg = <MT6897_POWER_DOMAIN_MM_PROC_DORMANT>;
+			clocks = <&topckgen CLK_TOP_MMUP>;
+			clock-names = "mmup";
+			#power-domain-cells = <0>;
+		};
+	};
+};

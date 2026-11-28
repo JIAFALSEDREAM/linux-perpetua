@@ -9,11 +9,14 @@
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/of_address.h>
 #include <linux/platform_device.h>
+#include <linux/regmap.h>
 #include <linux/slab.h>
 
+#include "clk-mtk.h"
 #include "clk-pll.h"
 
 #define MHZ			(1000 * 1000)
@@ -27,6 +30,11 @@
 #define PCW_CHG_BIT		31
 
 #define AUDPLL_TUNER_EN		BIT(31)
+
+/* The voter may take up to 100 ms to bring a PLL up or down */
+#define MTK_WAIT_HWV_PLL_IDLE_US	500
+#define MTK_WAIT_HWV_PLL_VOTE_US	200
+#define MTK_WAIT_HWV_PLL_DONE_US	100000
 
 /* default 7 bits integer, can be overridden with pcwibits. */
 #define INTEGER_BITS		7
@@ -304,6 +312,87 @@ static void mtk_pll_unprepare_setclr(struct clk_hw *hw)
 	writel(BIT(pll->data->pll_en_bit), pll->en_clr_addr);
 }
 
+static int mtk_pll_hwv_vote(struct mtk_clk_pll *pll, bool on)
+{
+	const struct mtk_pll_data *data = pll->data;
+	u32 vote_ofs = on ? data->hwv_set_ofs : data->hwv_clr_ofs;
+	u32 mask = BIT(data->hwv_shift);
+	u32 val;
+	int ret;
+
+	/* Let the voter finish the request in flight first */
+	ret = regmap_read_poll_timeout(pll->regmap_hwv, data->hwv_done_ofs, val,
+				       val & mask, 1, MTK_WAIT_HWV_PLL_IDLE_US);
+	if (ret)
+		return ret;
+
+	/* A dummy read clears the idle signal of the voter bus */
+	regmap_read(pll->regmap_hwv, vote_ofs, &val);
+	regmap_write(pll->regmap_hwv, vote_ofs, mask);
+
+	/* Both vote registers read back the votes held */
+	return regmap_read_poll_timeout(pll->regmap_hwv, vote_ofs, val,
+					!!(val & mask) == on, 2,
+					MTK_WAIT_HWV_PLL_VOTE_US);
+}
+
+static bool mtk_pll_hwv_is_on(struct mtk_clk_pll *pll)
+{
+	const struct mtk_pll_data *data = pll->data;
+	u32 mask = BIT(data->hwv_shift);
+	u32 done, pending;
+
+	regmap_read(pll->regmap_hwv, data->hwv_done_ofs, &done);
+	regmap_read(pll->regmap_hwv, data->hwv_set_sta_ofs, &pending);
+
+	return (done & mask) && !(pending & mask) &&
+	       (readl(pll->en_addr) & BIT(data->pll_en_bit));
+}
+
+static bool mtk_pll_hwv_is_off(struct mtk_clk_pll *pll)
+{
+	const struct mtk_pll_data *data = pll->data;
+	u32 mask = BIT(data->hwv_shift);
+	u32 done, pending;
+
+	regmap_read(pll->regmap_hwv, data->hwv_done_ofs, &done);
+	regmap_read(pll->regmap_hwv, data->hwv_clr_sta_ofs, &pending);
+
+	return (done & mask) && !(pending & mask);
+}
+
+static int mtk_pll_hwv_prepare(struct clk_hw *hw)
+{
+	struct mtk_clk_pll *pll = to_mtk_clk_pll(hw);
+	bool on;
+	int ret;
+
+	ret = mtk_pll_hwv_vote(pll, true);
+	if (ret)
+		return ret;
+
+	return read_poll_timeout(mtk_pll_hwv_is_on, on, on, 1,
+				 MTK_WAIT_HWV_PLL_DONE_US, false, pll);
+}
+
+static void mtk_pll_hwv_unprepare(struct clk_hw *hw)
+{
+	struct mtk_clk_pll *pll = to_mtk_clk_pll(hw);
+	bool off;
+	int ret;
+
+	ret = mtk_pll_hwv_vote(pll, false);
+	if (!ret) {
+		/* Give the voter time to take the request before trusting done */
+		fsleep(100);
+		ret = read_poll_timeout(mtk_pll_hwv_is_off, off, off, 1,
+					MTK_WAIT_HWV_PLL_DONE_US, false, pll);
+	}
+	if (ret)
+		pr_warn("%s: hardware voter did not release the PLL: %d\n",
+			clk_hw_get_name(hw), ret);
+}
+
 const struct clk_ops mtk_pll_ops = {
 	.is_prepared	= mtk_pll_is_prepared,
 	.prepare	= mtk_pll_prepare,
@@ -322,6 +411,20 @@ const struct clk_ops mtk_pll_fenc_clr_set_ops = {
 	.set_rate	= mtk_pll_set_rate,
 };
 EXPORT_SYMBOL_GPL(mtk_pll_fenc_clr_set_ops);
+
+/*
+ * The hardware voter runs the whole power sequence of these PLLs, so the
+ * AP only votes. Rate changes still go to the PLL registers.
+ */
+const struct clk_ops mtk_pll_hwv_ops = {
+	.is_prepared	= mtk_pll_is_prepared,
+	.prepare	= mtk_pll_hwv_prepare,
+	.unprepare	= mtk_pll_hwv_unprepare,
+	.recalc_rate	= mtk_pll_recalc_rate,
+	.determine_rate	= mtk_pll_determine_rate,
+	.set_rate	= mtk_pll_set_rate,
+};
+EXPORT_SYMBOL_GPL(mtk_pll_hwv_ops);
 
 struct clk_hw *mtk_clk_register_pll_ops(struct mtk_clk_pll *pll,
 					const struct mtk_pll_data *data,
@@ -377,25 +480,38 @@ struct clk_hw *mtk_clk_register_pll_ops(struct mtk_clk_pll *pll,
 	return &pll->hw;
 }
 
-struct clk_hw *mtk_clk_register_pll(struct device *dev,
-				    const struct mtk_pll_data *data,
-				    void __iomem *base)
+static struct clk_hw *__mtk_clk_register_pll(struct device *dev,
+					     const struct mtk_pll_data *data,
+					     void __iomem *base,
+					     struct regmap *regmap_hwv)
 {
 	struct mtk_clk_pll *pll;
 	struct clk_hw *hw;
 	const struct clk_ops *pll_ops = data->ops ? data->ops : &mtk_pll_ops;
+
+	if (pll_ops == &mtk_pll_hwv_ops && !regmap_hwv)
+		return dev_err_ptr_probe(dev, -ENXIO,
+					 "regmap not found for hardware voter clocks\n");
 
 	pll = kzalloc_obj(*pll);
 	if (!pll)
 		return ERR_PTR(-ENOMEM);
 
 	pll->dev = dev;
+	pll->regmap_hwv = regmap_hwv;
 
 	hw = mtk_clk_register_pll_ops(pll, data, base, pll_ops);
 	if (IS_ERR(hw))
 		kfree(pll);
 
 	return hw;
+}
+
+struct clk_hw *mtk_clk_register_pll(struct device *dev,
+				    const struct mtk_pll_data *data,
+				    void __iomem *base)
+{
+	return __mtk_clk_register_pll(dev, data, base, NULL);
 }
 
 void mtk_clk_unregister_pll(struct clk_hw *hw)
@@ -416,6 +532,7 @@ int mtk_clk_register_plls(struct device *dev,
 			  struct clk_hw_onecell_data *clk_data)
 {
 	void __iomem *base;
+	struct regmap *regmap_hwv;
 	int i;
 	struct clk_hw *hw;
 
@@ -423,6 +540,14 @@ int mtk_clk_register_plls(struct device *dev,
 	if (!base) {
 		pr_err("%s(): ioremap failed\n", __func__);
 		return -EINVAL;
+	}
+
+	regmap_hwv = mtk_clk_get_hwv_regmap(dev->of_node);
+	if (IS_ERR(regmap_hwv)) {
+		iounmap(base);
+		return dev_err_probe(dev, PTR_ERR(regmap_hwv),
+				     "Cannot find hardware voter regmap for %pOF\n",
+				     dev->of_node);
 	}
 
 	for (i = 0; i < num_plls; i++) {
@@ -434,7 +559,7 @@ int mtk_clk_register_plls(struct device *dev,
 			continue;
 		}
 
-		hw = mtk_clk_register_pll(dev, pll, base);
+		hw = __mtk_clk_register_pll(dev, pll, base, regmap_hwv);
 
 		if (IS_ERR(hw)) {
 			pr_err("Failed to register clk %s: %pe\n", pll->name,

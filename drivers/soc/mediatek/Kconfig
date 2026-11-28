@@ -99,6 +99,17 @@ config MTK_SVS
 	  chip process corner, temperatures and other factors. Then DVFS
 	  driver could apply SVS bank voltage to PMIC/Buck.
 
+config MTK_MT6897_VCP
+	tristate "MediaTek MT6897 video coprocessor"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on HAVE_ARM_SMCCC && IOMMU_API && OF
+	help
+	  Say y or m here for the video coprocessor (VCP) of the MT6897: a
+	  RISC-V core that runs the video codec firmware. The bootloader
+	  loads the firmware. This driver powers the core, has the secure
+	  monitor release its reset and carries the messages between the
+	  firmware and its users, such as the video decoder.
+
 config MTK_SOCINFO
 	tristate "MediaTek SoC Information"
 	default y

@@ -1,0 +1,46 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Run after a native DSI modeset on the tablet.
+set -eu
+case "$#:${1:-}" in
+    0:|1:--providers) ;;
+    *)
+        echo "Usage: tb-vdec-load [--providers]" >&2
+        exit 2
+        ;;
+esac
+
+for connector in /sys/class/drm/card*-DSI-*; do
+    if test -r "$connector/status" && test -r "$connector/enabled" &&
+        test "$(cat "$connector/status")" = connected &&
+        test "$(cat "$connector/enabled")" = enabled; then
+        display_ready=1
+        break
+    fi
+done
+test "${display_ready:-0}" = 1 || {
+    echo 'Wait for the native DSI modeset before loading the multimedia DMA modules.' >&2
+    exit 1
+}
+
+status=/proc/device-tree/soc/vcp@1ea00000/status
+test -r "$status" && test "$(tr -d '\000' < "$status")" = okay || {
+    echo 'The active device tree lacks the LK VCP reservation.' >&2
+    exit 1
+}
+
+while IFS= read -r path; do
+    mod=${path##*/}
+    mod=$(printf '%s' "${mod%.ko}" | tr '-' '_')
+    if ! test -d "/sys/module/$mod"; then
+        insmod "$path"
+    fi
+    if [ "${1:-}" = --providers ] && [ "$mod" = mt6897_vcp ]; then
+        exit 0
+    fi
+done < /etc/tb-vdec-module-list
+
+if [ "${1:-}" = --providers ]; then
+    echo 'VCP is absent from the multimedia module list.' >&2
+    exit 1
+fi

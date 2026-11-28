@@ -75,6 +75,8 @@ properties:
           - mediatek,mt6779-m4u  # generation two
           - mediatek,mt6795-m4u  # generation two
           - mediatek,mt6893-iommu-mm         # generation two
+          - mediatek,mt6897-iommu-disp       # generation two
+          - mediatek,mt6897-iommu-mdp        # generation two
           - mediatek,mt8167-m4u  # generation two
           - mediatek,mt8173-m4u  # generation two
           - mediatek,mt8183-m4u  # generation two
@@ -114,6 +116,10 @@ properties:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: The phandle to the mediatek infracfg syscon
 
+  mediatek,smi:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: SMI common for masters that reach this IOMMU without a larb.
+
   mediatek,larbs:
     $ref: /schemas/types.yaml#/definitions/phandle-array
     minItems: 1
@@ -137,6 +143,7 @@ properties:
       dt-binding/memory/mt6779-larb-port.h for mt6779,
       dt-binding/memory/mt6795-larb-port.h for mt6795,
       dt-binding/memory/mediatek,mt6893-memory-port.h for mt6893,
+      dt-binding/memory/mediatek,mt6897-memory-port.h for mt6897,
       dt-binding/memory/mt8167-larb-port.h for mt8167,
       dt-binding/memory/mt8173-larb-port.h for mt8173,
       dt-binding/memory/mt8183-larb-port.h for mt8183,
@@ -164,6 +171,8 @@ allOf:
               - mediatek,mt2712-m4u
               - mediatek,mt6795-m4u
               - mediatek,mt6893-iommu-mm
+              - mediatek,mt6897-iommu-disp
+              - mediatek,mt6897-iommu-mdp
               - mediatek,mt8173-m4u
               - mediatek,mt8186-iommu-mm
               - mediatek,mt8188-iommu-vdo
@@ -182,6 +191,8 @@ allOf:
         compatible:
           enum:
             - mediatek,mt6893-iommu-mm
+            - mediatek,mt6897-iommu-disp
+            - mediatek,mt6897-iommu-mdp
             - mediatek,mt8186-iommu-mm
             - mediatek,mt8188-iommu-vdo
             - mediatek,mt8188-iommu-vpp
@@ -213,6 +224,7 @@ allOf:
           compatible:
             contains:
               enum:
+                - mediatek,mt6897-iommu-mdp
                 - mediatek,mt8188-iommu-infra
                 - mediatek,mt8189-iommu-apu
                 - mediatek,mt8189-iommu-infra
@@ -221,6 +233,20 @@ allOf:
     then:
       required:
         - mediatek,larbs
+
+  - if:
+      properties:
+        compatible:
+          const: mediatek,mt6897-iommu-mdp
+    then:
+      oneOf:
+        - required:
+            - mediatek,larbs
+        - required:
+            - mediatek,smi
+    else:
+      properties:
+        mediatek,smi: false
 
 additionalProperties: false
 

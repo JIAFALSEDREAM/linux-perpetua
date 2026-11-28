@@ -60,6 +60,7 @@
 #define F_MMU_WR_THROT_DIS_MASK			(BIT(5) | BIT(21))
 
 #define REG_MMU_CTRL_REG			0x110
+#define F_MMU_SYNC_INVLDT_EN			BIT(3)
 #define F_MMU_TF_PROT_TO_PROGRAM_ADDR		(2 << 4)
 #define F_MMU_PREFETCH_RT_REPLACE_MOD		BIT(4)
 #define F_MMU_TF_PROT_TO_PROGRAM_ADDR_MT8173	(2 << 5)
@@ -118,7 +119,21 @@
 #define F_MMU_INT_ID_PORT_ID_WID_6(a)		(((a) >> 2) & 0x3f)
 
 #define MTK_PROTECT_PA_ALIGN			256
+
+/* Calls to a hypervisor that walks its own copy of the page table */
+#define MTK_HYP_PMM_GET_HYPMMU_TYPE2_EN		0xbb00ffa4
+#define MTK_HYP_PMM_HYPMMU_TYPE2_INV		0xbb00ffa7
 #define MTK_IOMMU_BANK_SZ			0x1000
+
+/*
+ * Commands to the secure monitor for the banks it owns. Next to the command
+ * the argument names the IOMMU and the bank: type[31:24], id[23:16], bank[15:8].
+ * The multimedia IOMMUs are type 0 and the call is made for bank 4.
+ */
+#define MTK_IOMMU_SEC_CMD(id, cmd)		(((id) << 16) | (4 << 8) | (cmd))
+#define MTK_IOMMU_SEC_BANK_INIT			0
+#define MTK_IOMMU_SEC_BANK_BACKUP		2
+#define MTK_IOMMU_SEC_BANK_RESTORE		3
 
 #define PERICFG_IOMMU_1				0x714
 
@@ -149,6 +164,18 @@
 #define INT_ID_PORT_WIDTH_6		BIT(19)
 #define CFG_IFA_MASTER_IN_ATF		BIT(20)
 #define DL_WITH_MULTI_LARB		BIT(21)
+/* A TLB invalidation waits for the walks in flight; no fault redirect. */
+#define TLB_SYNC_EN			BIT(22)
+/* A hypervisor may keep its own copy of the page table for the hardware */
+#define HYP_SHADOW_PGTABLE		BIT(23)
+/* The secure monitor sets up the banks that the kernel does not own */
+#define SEC_BANK_IN_ATF			BIT(24)
+/*
+ * The power domain and the bus clock of the IOMMU stay on for other users, so
+ * a suspended IOMMU still translates with its TLB: keep it active, or an unmap
+ * would skip the TLB flush.
+ */
+#define PM_KEEP_ACTIVE			BIT(25)
 
 #define MTK_IOMMU_HAS_FLAG_MASK(pdata, _x, mask)	\
 				((((pdata)->flags) & (mask)) == (_x))
@@ -169,6 +196,7 @@ enum mtk_iommu_plat {
 	M4U_MT2712,
 	M4U_MT6779,
 	M4U_MT6795,
+	M4U_MT6897,
 	M4U_MT8167,
 	M4U_MT8173,
 	M4U_MT8183,
@@ -241,6 +269,12 @@ struct mtk_iommu_plat_data {
 	};
 
 	unsigned char       larbid_remap[MTK_LARB_COM_MAX][MTK_LARB_SUBCOM_MAX];
+
+	/* Larb IDs of masters that reach the IOMMU without an SMI larb */
+	u32		    nolarb_msk;
+
+	/* The number the secure monitor knows this IOMMU by */
+	u32		    sec_id;
 };
 
 struct mtk_iommu_bank_data {
@@ -270,6 +304,7 @@ struct mtk_iommu_data {
 
 	struct regmap			*pericfg;
 	struct mutex			mutex; /* Protect m4u_group/m4u_dom above */
+	bool				hyp_shadow; /* tell the hypervisor about changes */
 
 	/*
 	 * In the sharing pgtable case, list data->list to the global list like m4ulist.
@@ -610,6 +645,9 @@ static int mtk_iommu_config(struct mtk_iommu_data *data, struct device *dev,
 	if (MTK_IOMMU_IS_TYPE(data->plat_data, MTK_IOMMU_TYPE_MM)) {
 		/* All ports should be in the same larb. just use 0 here */
 		larbid = MTK_M4U_TO_LARB(fwspec->ids[0]);
+		/* No larb, so no port to set up */
+		if (data->plat_data->nolarb_msk & BIT(larbid))
+			return 0;
 		larb_mmu = &data->larb_imu[larbid];
 		region = data->plat_data->iova_region + regionid;
 
@@ -832,6 +870,28 @@ static size_t mtk_iommu_unmap(struct iommu_domain *domain,
 	return dom->iop->unmap_pages(dom->iop, iova, pgsize, pgcount, gather);
 }
 
+/*
+ * The hardware walks a copy of the page table that the hypervisor keeps. The
+ * copy takes a mapping, or drops one, only when it is told that the range has
+ * changed.
+ */
+static void mtk_iommu_hyp_sync(struct mtk_iommu_domain *dom, unsigned long iova,
+			       size_t size)
+{
+	struct mtk_iommu_data *data = dom->bank->parent_data;
+	struct arm_smccc_res res;
+
+	if (!data->hyp_shadow)
+		return;
+
+	arm_smccc_smc(MTK_HYP_PMM_HYPMMU_TYPE2_INV, MTK_IOMMU_TLB_ADDR(iova),
+		      MTK_IOMMU_TLB_ADDR(iova + size - 1), 0, 0, 0, 0, 0, &res);
+	if (res.a0)
+		dev_err_ratelimited(data->dev,
+				    "hypervisor did not take iova 0x%lx+0x%zx: %ld\n",
+				    iova, size, (long)res.a0);
+}
+
 static void mtk_iommu_flush_iotlb_all(struct iommu_domain *domain)
 {
 	struct mtk_iommu_domain *dom = to_mtk_domain(domain);
@@ -846,6 +906,7 @@ static void mtk_iommu_iotlb_sync(struct iommu_domain *domain,
 	struct mtk_iommu_domain *dom = to_mtk_domain(domain);
 	size_t length = gather->end - gather->start + 1;
 
+	mtk_iommu_hyp_sync(dom, gather->start, length);
 	mtk_iommu_tlb_flush_range_sync(gather->start, length, dom->bank);
 }
 
@@ -854,6 +915,7 @@ static int mtk_iommu_sync_map(struct iommu_domain *domain, unsigned long iova,
 {
 	struct mtk_iommu_domain *dom = to_mtk_domain(domain);
 
+	mtk_iommu_hyp_sync(dom, iova, size);
 	mtk_iommu_tlb_flush_range_sync(iova, size, dom->bank);
 	return 0;
 }
@@ -910,7 +972,11 @@ static struct iommu_device *mtk_iommu_probe_device(struct device *dev)
 	}
 
 	for_each_set_bit(larbid, &larbid_msk, 32) {
-		larbdev = data->larb_imu[larbid].dev;
+		/* Without a larb the master hangs on the SMI common itself */
+		if (data->plat_data->nolarb_msk & BIT(larbid))
+			larbdev = data->smicomm_dev;
+		else
+			larbdev = data->larb_imu[larbid].dev;
 		if (!larbdev)
 			return ERR_PTR(-EINVAL);
 
@@ -926,7 +992,10 @@ static struct iommu_device *mtk_iommu_probe_device(struct device *dev)
 
 link_remove:
 	for_each_set_bit(i, &larbid_msk, larbid) {
-		larbdev = data->larb_imu[i].dev;
+		if (data->plat_data->nolarb_msk & BIT(i))
+			larbdev = data->smicomm_dev;
+		else
+			larbdev = data->larb_imu[i].dev;
 		device_link_remove(dev, larbdev);
 	}
 
@@ -951,7 +1020,10 @@ static void mtk_iommu_release_device(struct device *dev)
 	}
 
 	for_each_set_bit(larbid, &larbid_msk, 32) {
-		larbdev = data->larb_imu[larbid].dev;
+		if (data->plat_data->nolarb_msk & BIT(larbid))
+			larbdev = data->smicomm_dev;
+		else
+			larbdev = data->larb_imu[larbid].dev;
 		device_link_remove(dev, larbdev);
 	}
 }
@@ -1075,6 +1147,28 @@ static const struct iommu_ops mtk_iommu_ops = {
 	}
 };
 
+/*
+ * The kernel owns bank 0. A master the firmware marks as protected, such as
+ * the video coprocessor of the MT6897, is translated by another bank, and
+ * those are set up outside the kernel. They take their table only when the
+ * table address of bank 0 is written after this call.
+ */
+static void mtk_iommu_sec_bank(const struct mtk_iommu_data *data, unsigned int cmd)
+{
+	struct arm_smccc_res res;
+
+	if (!MTK_IOMMU_HAS_FLAG(data->plat_data, SEC_BANK_IN_ATF))
+		return;
+
+	arm_smccc_smc(MTK_SIP_KERNEL_IOMMU_CONTROL,
+		      MTK_IOMMU_SEC_CMD(data->plat_data->sec_id, cmd),
+		      0, 0, 0, 0, 0, 0, &res);
+	/* Not every firmware keeps a copy for a power cycle: that is no error */
+	if (res.a0 && (cmd == MTK_IOMMU_SEC_BANK_INIT || (long)res.a0 != -1))
+		dev_err(data->dev, "secure bank command %u failed: %ld\n", cmd,
+			(long)res.a0);
+}
+
 static int mtk_iommu_hw_init(const struct mtk_iommu_data *data, unsigned int bankid)
 {
 	const struct mtk_iommu_bank_data *bankx = &data->bank[bankid];
@@ -1090,7 +1184,10 @@ static int mtk_iommu_hw_init(const struct mtk_iommu_data *data, unsigned int ban
 			 F_MMU_TF_PROT_TO_PROGRAM_ADDR_MT8173;
 	} else {
 		regval = readl_relaxed(bank0->base + REG_MMU_CTRL_REG);
-		regval |= F_MMU_TF_PROT_TO_PROGRAM_ADDR;
+		if (MTK_IOMMU_HAS_FLAG(data->plat_data, TLB_SYNC_EN))
+			regval |= F_MMU_SYNC_INVLDT_EN;
+		else
+			regval |= F_MMU_TF_PROT_TO_PROGRAM_ADDR;
 	}
 	writel_relaxed(regval, bank0->base + REG_MMU_CTRL_REG);
 
@@ -1152,6 +1249,9 @@ static int mtk_iommu_hw_init(const struct mtk_iommu_data *data, unsigned int ban
 			 upper_32_bits(data->protect_base);
 	writel_relaxed(regval, bankx->base + REG_MMU_IVRP_PADDR);
 
+	if (!bankid)
+		mtk_iommu_sec_bank(data, MTK_IOMMU_SEC_BANK_INIT);
+
 	if (devm_request_irq(bankx->parent_dev, bankx->irq, mtk_iommu_isr, 0,
 			     dev_name(bankx->parent_dev), (void *)bankx)) {
 		writel_relaxed(0, bankx->base + REG_MMU_PT_BASE_ADDR);
@@ -1176,6 +1276,13 @@ static int mtk_iommu_mm_dts_parse(struct device *dev, struct component_match **m
 	int i, larb_nr, ret;
 
 	larb_nr = of_count_phandle_with_args(dev->of_node, "mediatek,larbs", NULL);
+	if (larb_nr == -ENOENT && data->plat_data->nolarb_msk) {
+		frst_avail_smicomm_node = of_parse_phandle(dev->of_node,
+							 "mediatek,smi", 0);
+		if (!frst_avail_smicomm_node)
+			return -EINVAL;
+		goto link_common;
+	}
 	if (larb_nr < 0)
 		return larb_nr;
 	if (larb_nr == 0 || larb_nr > MTK_LARB_NR_MAX)
@@ -1263,6 +1370,7 @@ static int mtk_iommu_mm_dts_parse(struct device *dev, struct component_match **m
 		goto err_larbdev_put;
 	}
 
+link_common:
 	pcommdev = of_find_device_by_node(frst_avail_smicomm_node);
 	of_node_put(frst_avail_smicomm_node);
 	if (!pcommdev) {
@@ -1388,6 +1496,15 @@ static int mtk_iommu_probe(struct platform_device *pdev)
 			return PTR_ERR(data->bclk);
 	}
 
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, HYP_SHADOW_PGTABLE)) {
+		struct arm_smccc_res res;
+
+		arm_smccc_smc(MTK_HYP_PMM_GET_HYPMMU_TYPE2_EN, 0, 0, 0, 0, 0, 0, 0, &res);
+		data->hyp_shadow = res.a0 == 1;
+		dev_info(dev, "hypervisor page table copy: %s\n",
+			 str_on_off(data->hyp_shadow));
+	}
+
 	if (MTK_IOMMU_HAS_FLAG(data->plat_data, PGTABLE_PA_35_EN)) {
 		ret = dma_set_mask(dev, DMA_BIT_MASK(35));
 		if (ret) {
@@ -1435,13 +1552,22 @@ static int mtk_iommu_probe(struct platform_device *pdev)
 	if (ret)
 		goto out_sysfs_remove;
 
-	if (MTK_IOMMU_IS_TYPE(data->plat_data, MTK_IOMMU_TYPE_MM)) {
-		ret = component_master_add_with_match(dev, &mtk_iommu_com_ops, match);
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, PM_KEEP_ACTIVE)) {
+		ret = pm_runtime_resume_and_get(dev);
 		if (ret)
 			goto out_device_unregister;
 	}
+
+	if (match) {
+		ret = component_master_add_with_match(dev, &mtk_iommu_com_ops, match);
+		if (ret)
+			goto out_runtime_put;
+	}
 	return ret;
 
+out_runtime_put:
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, PM_KEEP_ACTIVE))
+		pm_runtime_put_sync(dev);
 out_device_unregister:
 	iommu_device_unregister(&data->iommu);
 out_sysfs_remove:
@@ -1477,6 +1603,8 @@ static void mtk_iommu_remove(struct platform_device *pdev)
 		for (i = 0; i < MTK_LARB_NR_MAX; i++)
 			put_device(data->larb_imu[i].dev);
 	}
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, PM_KEEP_ACTIVE))
+		pm_runtime_put_sync(&pdev->dev);
 	pm_runtime_disable(&pdev->dev);
 	for (i = 0; i < data->plat_data->banks_num; i++) {
 		bank = &data->bank[i];
@@ -1507,6 +1635,8 @@ static int __maybe_unused mtk_iommu_runtime_suspend(struct device *dev)
 		reg->int_main_control[i] = readl_relaxed(base + REG_MMU_INT_MAIN_CONTROL);
 		reg->ivrp_paddr[i] = readl_relaxed(base + REG_MMU_IVRP_PADDR);
 	} while (++i < data->plat_data->banks_num);
+	if (data->bank[0].m4u_dom)
+		mtk_iommu_sec_bank(data, MTK_IOMMU_SEC_BANK_BACKUP);
 	clk_disable_unprepare(data->bclk);
 	return 0;
 }
@@ -1548,6 +1678,8 @@ static int __maybe_unused mtk_iommu_runtime_resume(struct device *dev)
 		writel_relaxed(reg->ivrp_paddr[i], base + REG_MMU_IVRP_PADDR);
 		writel(m4u_dom->cfg.arm_v7s_cfg.ttbr, base + REG_MMU_PT_BASE_ADDR);
 	} while (++i < data->plat_data->banks_num);
+	if (data->bank[0].m4u_dom)
+		mtk_iommu_sec_bank(data, MTK_IOMMU_SEC_BANK_RESTORE);
 
 	/*
 	 * Users may allocate dma buffer before they call pm_runtime_get,
@@ -1625,6 +1757,64 @@ static const struct mtk_iommu_plat_data mt6893_data = {
 	.iova_region_larb_msk = mt8192_larb_region_msk,
 	.larbid_remap    = {{0}, {1}, {4, 5}, {7}, {2}, {9, 11, 19, 20},
 			    {0, 14, 16}, {0, 13, 18, 17}},
+};
+
+/*
+ * MT6897: the display and MDP IOMMUs walk one page table. The masters emit
+ * 34-bit addresses themselves, so the first region is the whole space and the
+ * special ranges inside it are kept out of it as reserved regions. VCP is the
+ * video coprocessor.
+ */
+static const struct mtk_iommu_iova_region mt6897_multi_dom[] = {
+	{ .iova_base = SZ_4K,		.size = SZ_4G * 4ULL - SZ_4K},	/* normal */
+#if IS_ENABLED(CONFIG_ARCH_DMA_ADDR_T_64BIT)
+	{ .iova_base = 0x106000000ULL,	.size = SZ_32M},	/* bootloader */
+	{ .iova_base = 0x108000000ULL,	.size = SZ_64M},	/* CCU0 */
+	{ .iova_base = 0x10c000000ULL,	.size = SZ_64M},	/* CCU1 */
+	{ .iova_base = 0x110000000ULL,	.size = SZ_256M * 3ULL},	/* VCP, protected */
+	{ .iova_base = 0x140000000ULL,	.size = 0x60000000},	/* VCP */
+#endif
+};
+
+static const unsigned int mt6897_larb_region_msk[ARRAY_SIZE(mt6897_multi_dom)][MTK_LARB_NR_MAX] = {
+	[0] = {[0 ... MTK_LARB_NR_MAX - 2] = ~0},	/* every larb port */
+#if IS_ENABLED(CONFIG_ARCH_DMA_ADDR_T_64BIT)
+	[5] = {[31] = BIT(0)},				/* the VCP */
+#endif
+};
+
+/* larb31 stands for the masters without a larb: see the binding header */
+#define MT6897_NOLARB_MSK	BIT(31)
+
+static const struct mtk_iommu_plat_data mt6897_data_disp = {
+	.m4u_plat	= M4U_MT6897,
+	.flags		= HAS_BCLK | OUT_ORDER_WR_EN | IOVA_34_EN | SHARE_PGTABLE |
+			  PGTABLE_PA_35_EN | TLB_SYNC_EN | HYP_SHADOW_PGTABLE |
+			  SEC_BANK_IN_ATF | PM_KEEP_ACTIVE | MTK_IOMMU_TYPE_MM,
+	.hw_list	= &m4ulist,
+	.inv_sel_reg	= REG_MMU_INV_SEL_GEN2,
+	.banks_num	= 1,
+	.banks_enable	= {true},
+	.iova_region	= mt6897_multi_dom,
+	.iova_region_nr	= ARRAY_SIZE(mt6897_multi_dom),
+	.iova_region_larb_msk = mt6897_larb_region_msk,
+	.nolarb_msk	= MT6897_NOLARB_MSK,
+};
+
+static const struct mtk_iommu_plat_data mt6897_data_mdp = {
+	.m4u_plat	= M4U_MT6897,
+	.flags		= HAS_BCLK | OUT_ORDER_WR_EN | IOVA_34_EN | SHARE_PGTABLE |
+			  PGTABLE_PA_35_EN | TLB_SYNC_EN | HYP_SHADOW_PGTABLE |
+			  SEC_BANK_IN_ATF | PM_KEEP_ACTIVE | MTK_IOMMU_TYPE_MM,
+	.hw_list	= &m4ulist,
+	.inv_sel_reg	= REG_MMU_INV_SEL_GEN2,
+	.banks_num	= 1,
+	.banks_enable	= {true},
+	.iova_region	= mt6897_multi_dom,
+	.iova_region_nr	= ARRAY_SIZE(mt6897_multi_dom),
+	.iova_region_larb_msk = mt6897_larb_region_msk,
+	.nolarb_msk	= MT6897_NOLARB_MSK,
+	.sec_id		= 1,
 };
 
 static const struct mtk_iommu_plat_data mt8167_data = {
@@ -1904,6 +2094,8 @@ static const struct of_device_id mtk_iommu_of_ids[] = {
 	{ .compatible = "mediatek,mt6779-m4u", .data = &mt6779_data},
 	{ .compatible = "mediatek,mt6795-m4u", .data = &mt6795_data},
 	{ .compatible = "mediatek,mt6893-iommu-mm", .data = &mt6893_data},
+	{ .compatible = "mediatek,mt6897-iommu-disp", .data = &mt6897_data_disp},
+	{ .compatible = "mediatek,mt6897-iommu-mdp", .data = &mt6897_data_mdp},
 	{ .compatible = "mediatek,mt8167-m4u", .data = &mt8167_data},
 	{ .compatible = "mediatek,mt8173-m4u", .data = &mt8173_data},
 	{ .compatible = "mediatek,mt8183-m4u", .data = &mt8183_data},

@@ -298,4 +298,26 @@
 /* PEXTPCFG_AO */
 #define CLK_PEXTPCFG_AO_MAC_REF			0
 
+/* MMINFRA */
+#define CLK_MMINFRA_GCE_D		0
+#define CLK_MMINFRA_GCE_M		1
+#define CLK_MMINFRA_SMI			2
+#define CLK_MMINFRA_GCE_26M		3
+
+/* Video decoder front-end (SoC) gates. */
+#define CLK_VDE1_LAT_CKEN		0
+#define CLK_VDE1_LAT_ACTIVE		1
+#define CLK_VDE1_LAT_CKEN_ENG		2
+#define CLK_VDE1_VDEC_CKEN		3
+#define CLK_VDE1_VDEC_ACTIVE		4
+#define CLK_VDE1_VDEC_CKEN_ENG		5
+
+/* Video decoder core gates. */
+#define CLK_VDE2_LAT_CKEN		0
+#define CLK_VDE2_LAT_ACTIVE		1
+#define CLK_VDE2_LAT_CKEN_ENG		2
+#define CLK_VDE2_VDEC_CKEN		3
+#define CLK_VDE2_VDEC_ACTIVE		4
+#define CLK_VDE2_VDEC_CKEN_ENG		5
+
 #endif /* _DT_BINDINGS_CLK_MEDIATEK_MT6897_H */
