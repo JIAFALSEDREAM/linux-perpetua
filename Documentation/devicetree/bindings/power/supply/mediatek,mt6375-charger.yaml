@@ -22,7 +22,9 @@ allOf:
         - mediatek,charge-pump
     then:
       properties:
-        usb-otg-vbus-regulator: false
+        usb-otg-vbus-regulator:
+          required:
+            - vbus-switch-supply
 
 properties:
   compatible:

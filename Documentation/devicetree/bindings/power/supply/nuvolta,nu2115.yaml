@@ -61,12 +61,6 @@ dependencies:
 
 allOf:
   - if:
-      required:
-        - unisemi,usb-port
-    then:
-      properties:
-        usb-otg-switch-regulator: false
-  - if:
       properties:
         compatible:
           const: nuvolta,nu2115
