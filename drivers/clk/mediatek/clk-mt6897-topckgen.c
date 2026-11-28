@@ -36,6 +36,9 @@
 #define CLK_CFG_6		0x0070
 #define CLK_CFG_6_SET		0x0074
 #define CLK_CFG_6_CLR		0x0078
+#define CLK_CFG_7		0x0080
+#define CLK_CFG_7_SET		0x0084
+#define CLK_CFG_7_CLR		0x0088
 #define CLK_CFG_10		0x00b0
 #define CLK_CFG_10_SET		0x00b4
 #define CLK_CFG_10_CLR		0x00b8
@@ -47,6 +50,7 @@
 #define CLK_CFG_13_CLR		0x00e8
 #define TOP_MUX_MSDC30_1_SHIFT		24
 #define TOP_MUX_AUD_INTBUS_SHIFT		26
+#define TOP_MUX_USB_TOP_SHIFT		30
 #define TOP_MUX_AUD_ENGEN1_SHIFT		9
 #define TOP_MUX_AUD_ENGEN2_SHIFT		10
 #define TOP_MUX_AUD_1_SHIFT			15
@@ -102,6 +106,12 @@ static const char * const aud_intbus_parents[] = {
 	"clk26m",
 	"mainpll_d4_d4",
 	"mainpll_d7_d4"
+};
+
+static const char * const usb_parents[] = {
+	"clk26m",
+	"univpll_d5_d4",
+	"univpll_d6_d4",
 };
 
 static const char * const aud_engen1_parents[] = {
@@ -198,6 +208,10 @@ static const struct mtk_mux top_muxes[] = {
 		aud_intbus_parents, CLK_CFG_6, CLK_CFG_6_SET,
 		CLK_CFG_6_CLR, 16, 2,
 		23, CLK_CFG_UPDATE, TOP_MUX_AUD_INTBUS_SHIFT),
+	MUX_GATE_CLR_SET_UPD(CLK_TOP_USB_TOP, "usb",
+		usb_parents, CLK_CFG_7, CLK_CFG_7_SET,
+		CLK_CFG_7_CLR, 16, 2,
+		23, CLK_CFG_UPDATE, TOP_MUX_USB_TOP_SHIFT),
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_AUD_ENGEN1, "aud_engen1",
 		aud_engen1_parents, CLK_CFG_10, CLK_CFG_10_SET,
 		CLK_CFG_10_CLR, 0, 2,

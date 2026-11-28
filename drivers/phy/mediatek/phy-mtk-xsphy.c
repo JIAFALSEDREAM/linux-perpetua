@@ -92,11 +92,30 @@
 #define SSPXTP_PHYA_GLB_00		((SSPXTP_SIFSLV_PHYA_GLB) + 0x00)
 #define RG_XTP_GLB_BIAS_INTR_CTRL		GENMASK(21, 16)
 
+#define SSPXTP_DIG_GLB_28	((SSPXTP_SIFSLV_DIG_GLB) + 0x28)
+#define SSPXTP_DIG_GLB_38	((SSPXTP_SIFSLV_DIG_GLB) + 0x38)
+#define RG_XTP_GLB_PLL_IR	GENMASK(17, 13)
+
+#define SSPXTP_DAIF_04		((SSPXTP_SIFSLV_DIG_LN_DAIF) + 0x04)
+#define RG_XTP_RX_AEQ_FORCE	BIT(17)
+#define SSPXTP_DAIF_14		((SSPXTP_SIFSLV_DIG_LN_DAIF) + 0x14)
+#define RG_XTP_RX_AEQ_ATT_VAL	GENMASK(20, 18)
+#define SSPXTP_DAIF_20		((SSPXTP_SIFSLV_DIG_LN_DAIF) + 0x20)
+#define SSPXTP_DAIF_2C		((SSPXTP_SIFSLV_DIG_LN_DAIF) + 0x2c)
+#define RG_XTP_RX_SGDT_HF	GENMASK(23, 22)
+
 #define SSPXTP_PHYA_LN_04	((SSPXTP_SIFSLV_PHYA_LN) + 0x04)
 #define RG_XTP_LN0_TX_IMPSEL		GENMASK(4, 0)
 
+#define SSPXTP_PHYA_LN_08	((SSPXTP_SIFSLV_PHYA_LN) + 0x08)
+#define RG_XTP_LN0_TX_RXDET_HZ	BIT(13)
+#define RG_XTP_LN0_RX_CDR_RESERVE	GENMASK(23, 16)
+
 #define SSPXTP_PHYA_LN_14	((SSPXTP_SIFSLV_PHYA_LN) + 0x014)
 #define RG_XTP_LN0_RX_IMPSEL		GENMASK(4, 0)
+
+#define SSPXTP_PHYA_LN_30	((SSPXTP_SIFSLV_PHYA_LN) + 0x30)
+#define RG_XTP_LN0_RX_AEQ_ATT	BIT(14)
 
 #define XSP_REF_CLK		26	/* MHZ */
 #define XSP_SLEW_RATE_COEF	17
@@ -460,6 +479,24 @@ static int mtk_phy_power_on(struct phy *phy)
 	if (inst->type == PHY_TYPE_USB2) {
 		u2_phy_instance_power_on(xsphy, inst);
 		u2_phy_slew_rate_calibrate(xsphy, inst);
+	} else if (inst->type == PHY_TYPE_USB3 &&
+		   of_device_is_compatible(xsphy->dev->of_node, "mediatek,mt6897-xsphy")) {
+		void __iomem *pbase = inst->port_base;
+		void __iomem *gbase = xsphy->glb_base;
+
+		if (!gbase)
+			return -EINVAL;
+
+		/* MT6897 PLL bias, equalization, and CDR settings. */
+		mtk_phy_clear_bits(pbase + SSPXTP_PHYA_LN_08, RG_XTP_LN0_TX_RXDET_HZ);
+		mtk_phy_update_field(gbase + SSPXTP_DIG_GLB_28, RG_XTP_GLB_PLL_IR, 4);
+		mtk_phy_update_field(gbase + SSPXTP_DIG_GLB_38, RG_XTP_GLB_PLL_IR, 4);
+		mtk_phy_update_field(pbase + SSPXTP_DAIF_20, RG_XTP_RX_SGDT_HF, 2);
+		mtk_phy_update_field(pbase + SSPXTP_DAIF_2C, RG_XTP_RX_SGDT_HF, 2);
+		mtk_phy_set_bits(pbase + SSPXTP_PHYA_LN_30, RG_XTP_LN0_RX_AEQ_ATT);
+		mtk_phy_update_field(pbase + SSPXTP_DAIF_14, RG_XTP_RX_AEQ_ATT_VAL, 7);
+		mtk_phy_set_bits(pbase + SSPXTP_DAIF_04, RG_XTP_RX_AEQ_FORCE);
+		mtk_phy_update_field(pbase + SSPXTP_PHYA_LN_08, RG_XTP_LN0_RX_CDR_RESERVE, 8);
 	}
 
 	return 0;
@@ -472,6 +509,9 @@ static int mtk_phy_power_off(struct phy *phy)
 
 	if (inst->type == PHY_TYPE_USB2)
 		u2_phy_instance_power_off(xsphy, inst);
+	else if (inst->type == PHY_TYPE_USB3 &&
+		 of_device_is_compatible(xsphy->dev->of_node, "mediatek,mt6897-xsphy"))
+		mtk_phy_set_bits(inst->port_base + SSPXTP_PHYA_LN_08, RG_XTP_LN0_TX_RXDET_HZ);
 
 	return 0;
 }
