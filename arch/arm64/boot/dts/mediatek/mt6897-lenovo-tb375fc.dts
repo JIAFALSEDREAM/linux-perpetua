@@ -278,10 +278,68 @@
 	compatible = "lenovo,tb375fc-tianma-nt36532", "novatek,nt36532";
 };
 
+&{/soc} {
+	mmc@11240000 {
+		compatible = "mediatek,mt6897-mmc";
+		reg = <0 0x11240000 0 0x1000>,
+		      <0 0x11e00000 0 0x1000>;
+		interrupts = <GIC_SPI 166 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&topckgen CLK_TOP_MSDC30_1>,
+			 <&pericfg_ao CLK_PERI_AO_MSDC1_FCLK>,
+			 <&pericfg_ao CLK_PERI_AO_MSDC1_HCLK>,
+			 <&pericfg_ao CLK_PERI_AO_MSDC1>;
+		clock-names = "source", "axi_cg", "hclk", "source_cg";
+		assigned-clocks = <&apmixedsys CLK_APMIXED_MSDCPLL>,
+				  <&topckgen CLK_TOP_MSDC30_1>;
+		assigned-clock-parents = <0>, <&topckgen CLK_TOP_MSDCPLL_D2>;
+		assigned-clock-rates = <400000000>, <0>;
+		pinctrl-names = "default", "state_uhs";
+		pinctrl-0 = <&msdc1_pins>;
+		pinctrl-1 = <&msdc1_pins>;
+		bus-width = <4>;
+		max-frequency = <200000000>;
+		cd-debounce-delay-ms = <0>;
+		cd-gpios = <&pio 33 GPIO_ACTIVE_HIGH>;
+		disable-wp;
+		vmmc-supply = <&mt6368_vmch_eint_low>;
+		vqmmc-supply = <&mt6368_vmc>;
+		no-mmc;
+		no-sdio;
+		cap-sd-highspeed;
+		sd-uhs-sdr12;
+		sd-uhs-sdr25;
+		sd-uhs-sdr50;
+		sd-uhs-sdr104;
+		sd-uhs-ddr50;
+	};
+};
+
 &pio {
 	lid_pins: lid-pins {
 		pins {
 			pinmux = <MTK_PIN_NO(1)>;
+			input-enable;
+		};
+	};
+
+	msdc1_pins: msdc1-pins {
+		pins-cmd-data {
+			pinmux = <PINMUX_GPIO73__FUNC_MSDC1_CMD>,
+				 <PINMUX_GPIO74__FUNC_MSDC1_DAT0>,
+				 <PINMUX_GPIO75__FUNC_MSDC1_DAT1>,
+				 <PINMUX_GPIO76__FUNC_MSDC1_DAT2>,
+				 <PINMUX_GPIO77__FUNC_MSDC1_DAT3>;
+			input-enable;
+			drive-strength = <8>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+		pins-clk {
+			pinmux = <PINMUX_GPIO72__FUNC_MSDC1_CLK>;
+			drive-strength = <8>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+		pins-cd {
+			pinmux = <PINMUX_GPIO33__FUNC_GPIO33>;
 			input-enable;
 		};
 	};
@@ -300,6 +358,21 @@
 		regulator-name = "mt6368_vusb";
 		regulator-enable-ramp-delay = <680>;
 		regulator-always-on;
+	};
+
+	mt6368_vmc: vmc {
+		regulator-name = "mt6368_vmc";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-enable-ramp-delay = <680>;
+	};
+
+	mt6368_vmch_eint_low: vmch-eint-low {
+		regulator-name = "mt6368_vmch_eint_low";
+		/* VMMC provides the stock SD OCR range (0x70000). */
+		regulator-min-microvolt = <2900000>;
+		regulator-max-microvolt = <3000000>;
+		regulator-enable-ramp-delay = <680>;
 	};
 };
 
