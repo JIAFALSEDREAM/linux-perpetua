@@ -9,8 +9,10 @@
  */
 
 #include <linux/bits.h>
+#include <linux/delay.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
@@ -20,6 +22,11 @@
 #define MT6368_LDO_LP_BIT		BIT(1)
 #define MT6368_LDO_SW_OP_EN_BIT		BIT(7)
 #define MT6368_LDO_VOSEL_MASK		GENMASK(3, 0)
+
+#define MT6368_VMCH_CON			0x1c95
+#define MT6368_VMCH_EINT_CON		0x1ca3
+#define MT6368_VMCH_EINT_POL		BIT(2)
+#define MT6368_VMCH_VOSEL		0x1da9
 
 #define MT6368_REGULATOR_MODE_NORMAL	0
 #define MT6368_REGULATOR_MODE_LP	2
@@ -54,6 +61,40 @@ static const unsigned int mt6368_ldo_table4[] = {
 	1200000, 1300000, 1500000, 1700000, 1800000, 2000000, 2500000, 2600000,
 	2700000, 2800000, 2900000, 3000000, 3100000, 3300000, 3400000, 3500000,
 };
+
+static int mt6368_vmch_eint_enable(struct regulator_dev *rdev)
+{
+	int ret;
+
+	ret = regmap_clear_bits(rdev->regmap, MT6368_VMCH_EINT_CON,
+				MT6368_VMCH_EINT_POL);
+	if (ret)
+		return ret;
+
+	ret = regmap_set_bits(rdev->regmap, MT6368_VMCH_CON, MT6368_LDO_EN_BIT);
+	if (ret)
+		return ret;
+
+	ret = regulator_enable_regmap(rdev);
+	if (ret)
+		regmap_clear_bits(rdev->regmap, MT6368_VMCH_CON, MT6368_LDO_EN_BIT);
+
+	return ret;
+}
+
+static int mt6368_vmch_eint_disable(struct regulator_dev *rdev)
+{
+	int ret;
+
+	ret = regmap_clear_bits(rdev->regmap, MT6368_VMCH_CON, MT6368_LDO_EN_BIT);
+	if (ret)
+		return ret;
+
+	/* Let the card supply discharge before disarming the EINT gate. */
+	usleep_range(1500, 1600);
+
+	return regulator_disable_regmap(rdev);
+}
 
 static int mt6368_ldo_enable(struct regulator_dev *rdev)
 {
@@ -125,6 +166,30 @@ static const struct regulator_ops mt6368_ldo_ops = {
 	.get_mode = mt6368_ldo_get_mode,
 };
 
+static const struct regulator_ops mt6368_vmch_eint_ops = {
+	.list_voltage = regulator_list_voltage_table,
+	.map_voltage = regulator_map_voltage_iterate,
+	.set_voltage_sel = regulator_set_voltage_sel_regmap,
+	.get_voltage_sel = regulator_get_voltage_sel_regmap,
+	.enable = mt6368_vmch_eint_enable,
+	.disable = mt6368_vmch_eint_disable,
+	.is_enabled = regulator_is_enabled_regmap,
+};
+
+static const struct regulator_desc mt6368_vmch_eint_low = {
+	.name = "vmch_eint_low",
+	.of_match = "vmch-eint-low",
+	.ops = &mt6368_vmch_eint_ops,
+	.type = REGULATOR_VOLTAGE,
+	.owner = THIS_MODULE,
+	.n_voltages = ARRAY_SIZE(mt6368_ldo_table4),
+	.volt_table = mt6368_ldo_table4,
+	.enable_reg = MT6368_VMCH_EINT_CON,
+	.enable_mask = MT6368_LDO_EN_BIT,
+	.vsel_reg = MT6368_VMCH_VOSEL,
+	.vsel_mask = MT6368_LDO_VOSEL_MASK,
+};
+
 #define MT6368_LDO(_match, _name, _table, _en, _vosel, _sw_op_en)	\
 {									\
 	.desc = {							\
@@ -154,7 +219,7 @@ static const struct mt6368_regulator_info mt6368_regulators[] = {
 	MT6368_LDO("vio28", vio28, mt6368_ldo_table1, 0x1c3f, 0x1d9d, 0),
 	MT6368_LDO("vfp", vfp, mt6368_ldo_table1, 0x1c4d, 0x1da1, 0),
 	MT6368_LDO("vtp", vtp, mt6368_ldo_table1, 0x1c87, 0x1da5, 0),
-	MT6368_LDO("vmch", vmch, mt6368_ldo_table4, 0x1c95, 0x1da9, 0),
+	MT6368_LDO("vmch", vmch, mt6368_ldo_table4, MT6368_VMCH_CON, MT6368_VMCH_VOSEL, 0),
 	MT6368_LDO("vmc", vmc, mt6368_ldo_table1, 0x1ca4, 0x1dad, 0),
 	MT6368_LDO("vaud18", vaud18, mt6368_ldo_table3, 0x1cb2, 0x1db9, 0),
 	MT6368_LDO("vcn33-1", vcn33_1, mt6368_ldo_table4, 0x1cc0, 0x1db1, 0x1cc7),
@@ -167,8 +232,10 @@ static int mt6368_regulator_probe(struct platform_device *pdev)
 {
 	struct regulator_config config = {};
 	struct device *dev = &pdev->dev;
+	struct device_node *node;
 	struct regulator_dev *rdev;
 	struct regmap *regmap;
+	bool vmch_eint;
 	int i;
 
 	regmap = dev_get_regmap(dev->parent, NULL);
@@ -178,14 +245,23 @@ static int mt6368_regulator_probe(struct platform_device *pdev)
 	config.dev = dev;
 	config.regmap = regmap;
 
+	node = of_get_available_child_by_name(dev->of_node, "vmch-eint-low");
+	vmch_eint = !!node;
+	of_node_put(node);
+
 	for (i = 0; i < ARRAY_SIZE(mt6368_regulators); i++) {
-		config.driver_data = (void *)&mt6368_regulators[i];
-		rdev = devm_regulator_register(dev, &mt6368_regulators[i].desc,
-					       &config);
+		const struct mt6368_regulator_info *info = &mt6368_regulators[i];
+		const struct regulator_desc *desc = &info->desc;
+
+		/* VMCH and its EINT gate control the same output. */
+		if (vmch_eint && desc->enable_reg == MT6368_VMCH_CON)
+			desc = &mt6368_vmch_eint_low;
+
+		config.driver_data = (void *)info;
+		rdev = devm_regulator_register(dev, desc, &config);
 		if (IS_ERR(rdev))
 			return dev_err_probe(dev, PTR_ERR(rdev),
-					     "Cannot register %s\n",
-					     mt6368_regulators[i].desc.name);
+					     "Cannot register %s\n", desc->name);
 	}
 
 	return 0;
