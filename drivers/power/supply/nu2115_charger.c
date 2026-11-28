@@ -29,6 +29,8 @@
 #include <linux/unaligned.h>
 #include <linux/workqueue.h>
 
+#include "pps-port.h"
+
 #define NU2115_REG_CONTROL		0x0d
 #define NU2115_WDT_DIS			BIT(2)
 #define NU2115_REG_VAC_PRESENT		0x2f
@@ -134,6 +136,8 @@ struct nu2115_info {
 	u8 id;
 	u8 vac1_reg;
 	u8 vac1_present;
+	u8 otg_reg;
+	u8 otg_mask;
 	const struct nu2115_reg_op *on;
 	unsigned int n_on;
 	const struct nu2115_reg_op *off;
@@ -151,6 +155,7 @@ struct nu2115 {
 	struct power_supply *input;
 	struct delayed_work dc_work;
 	struct mutex dc_lock;		/* Direct-charge state and register sequences */
+	struct mutex switch_lock;	/* Input FET and discharge register sequences */
 	enum upm6720_dc_state dc_state;
 	struct upm6720_sample sample;
 	unsigned long last_request;
@@ -176,9 +181,29 @@ static int nu2115_switch_open(struct nu2115 *chip)
 	return err;
 }
 
-static int nu2115_switch_enable(struct regulator_dev *rdev)
+/* Called with the switch lock held when it shares the direct-charge path. */
+static int nu2115_switch_off(struct nu2115 *chip)
 {
-	struct nu2115 *chip = rdev_get_drvdata(rdev);
+	int ret, bus, vac;
+
+	ret = nu2115_switch_open(chip);
+	if (ret)
+		ret = nu2115_switch_open(chip);
+	if (!chip->dc_enabled)
+		return ret;
+
+	/* Let the USB rails discharge, then restore the sink configuration. */
+	msleep(30);
+	bus = regmap_clear_bits(chip->regmap, UPM6720_REG_VBUSOVP, UPM6720_BUS_PD_EN);
+	vac = regmap_clear_bits(chip->regmap, UPM6720_REG_VAC_CTRL, UPM6720_VAC1_PD_EN);
+	if (bus || vac)
+		dev_err(chip->dev, "Failed to restore the USB pull-downs: %d/%d\n", bus, vac);
+
+	return ret;
+}
+
+static int nu2115_switch_close(struct nu2115 *chip)
+{
 	const struct nu2115_info *info = chip->info;
 	unsigned int stat, i;
 	int ret;
@@ -200,7 +225,7 @@ static int nu2115_switch_enable(struct regulator_dev *rdev)
 		ret = regmap_update_bits(chip->regmap, info->on[i].reg,
 					 info->on[i].mask, info->on[i].val);
 		if (ret) {
-			nu2115_switch_open(chip);
+			nu2115_switch_off(chip);
 			return ret;
 		}
 	}
@@ -208,15 +233,55 @@ static int nu2115_switch_enable(struct regulator_dev *rdev)
 	return 0;
 }
 
+static int nu2115_switch_enable(struct regulator_dev *rdev)
+{
+	struct nu2115 *chip = rdev_get_drvdata(rdev);
+	unsigned int control;
+	int ret;
+
+	if (!chip->dc_enabled)
+		return nu2115_switch_close(chip);
+
+	/* The PPS worker can be waiting for the TCPM worker which calls us. */
+	if (!mutex_trylock(&chip->dc_lock))
+		return -EBUSY;
+
+	mutex_lock(&chip->switch_lock);
+	ret = regmap_read(chip->regmap, UPM6720_REG_CTRL2, &control);
+	if (!ret) {
+		if (chip->dc_state != UPM6720_DC_OFF ||
+		    control & (UPM6720_CHG_EN | UPM6720_OTG_EN))
+			ret = -EBUSY;
+		else
+			ret = nu2115_switch_close(chip);
+	}
+	mutex_unlock(&chip->switch_lock);
+	mutex_unlock(&chip->dc_lock);
+
+	return ret;
+}
+
 static int nu2115_switch_disable(struct regulator_dev *rdev)
 {
-	return nu2115_switch_open(rdev_get_drvdata(rdev));
+	struct nu2115 *chip = rdev_get_drvdata(rdev);
+
+	guard(mutex)(&chip->switch_lock);
+	return nu2115_switch_off(chip);
+}
+
+static int nu2115_switch_is_enabled(struct regulator_dev *rdev)
+{
+	struct nu2115 *chip = rdev_get_drvdata(rdev);
+	const struct nu2115_info *info = chip->info;
+
+	/* Automatic FET closure in sink mode is not an OTG enable. */
+	return regmap_test_bits(chip->regmap, info->otg_reg, info->otg_mask);
 }
 
 static const struct regulator_ops nu2115_switch_ops = {
 	.enable = nu2115_switch_enable,
 	.disable = nu2115_switch_disable,
-	.is_enabled = regulator_is_enabled_regmap,
+	.is_enabled = nu2115_switch_is_enabled,
 };
 
 static const struct regulator_desc nu2115_switch_desc = {
@@ -225,8 +290,6 @@ static const struct regulator_desc nu2115_switch_desc = {
 	.ops = &nu2115_switch_ops,
 	.owner = THIS_MODULE,
 	.type = REGULATOR_VOLTAGE,
-	.enable_reg = NU2115_REG_ACDRV_CTRL,
-	.enable_mask = NU2115_ACDRV1_STAT,
 };
 
 static const struct regulator_desc upm6720_switch_desc = {
@@ -235,8 +298,6 @@ static const struct regulator_desc upm6720_switch_desc = {
 	.ops = &nu2115_switch_ops,
 	.owner = THIS_MODULE,
 	.type = REGULATOR_VOLTAGE,
-	.enable_reg = UPM6720_REG_CTRL2,
-	.enable_mask = UPM6720_ACDRV1_STAT,
 };
 
 /* ACDRV1_STAT is set last and cleared first, so it tells whether all this is done */
@@ -259,8 +320,8 @@ static const struct nu2115_reg_op upm6720_on[] = {
 };
 
 /*
- * Also pulls the rail down and leaves the pull-downs on, as stock does until it
- * resets the chip at its next shutdown. Nothing resets it here.
+ * The pull-downs discharge both sides of the FET. With managed charging they
+ * are cleared again before the port returns to sink operation.
  */
 static const struct nu2115_reg_op upm6720_off[] = {
 	{ UPM6720_REG_VBUSOVP, UPM6720_BUS_PD_EN, UPM6720_BUS_PD_EN },
@@ -312,6 +373,8 @@ static const struct nu2115_info nu2115_info = {
 	.id = NU2115_DEV_ID,
 	.vac1_reg = NU2115_REG_VAC_PRESENT,
 	.vac1_present = NU2115_VAC1_PRESENT,
+	.otg_reg = NU2115_REG_VAC_PRESENT,
+	.otg_mask = NU2115_OTG_EN,
 	.on = nu2115_on,
 	.n_on = ARRAY_SIZE(nu2115_on),
 	.off = nu2115_off,
@@ -326,6 +389,8 @@ static const struct nu2115_info upm6720_info = {
 	.id = UPM6720_DEV_ID,
 	.vac1_reg = UPM6720_REG_STAT3,
 	.vac1_present = UPM6720_VAC1_PRESENT,
+	.otg_reg = UPM6720_REG_CTRL2,
+	.otg_mask = UPM6720_OTG_EN,
 	.on = upm6720_on,
 	.n_on = ARRAY_SIZE(upm6720_on),
 	.off = upm6720_off,
@@ -571,6 +636,9 @@ static int upm6720_finish(struct nu2115 *chip, struct power_supply *port)
 	if (ret)
 		return ret;
 
+	if (IS_ERR(port))
+		return PTR_ERR(port);
+
 	if (port) {
 		ret = upm6720_psy_read(port, POWER_SUPPLY_PROP_ONLINE, &online);
 		if (ret)
@@ -710,6 +778,8 @@ static int upm6720_tick(struct nu2115 *chip, struct power_supply *port)
 {
 	int online, ret, mv;
 
+	if (IS_ERR(port))
+		return PTR_ERR(port);
 	if (!port)
 		return -ENODEV;
 
@@ -764,8 +834,22 @@ static struct power_supply *upm6720_get_port(struct nu2115 *chip)
 {
 	struct power_supply *port;
 
+	if (chip->rdev)
+		return pps_port_get(chip->dev, "unisemi,usb-port", true);
+
 	port = power_supply_get_by_reference(dev_fwnode(chip->dev), "unisemi,usb-port");
 	return IS_ERR(port) ? NULL : port;
+}
+
+static void upm6720_put_port(struct nu2115 *chip, struct power_supply *port)
+{
+	if (IS_ERR_OR_NULL(port))
+		return;
+
+	if (chip->rdev)
+		pps_port_put(port);
+	else
+		power_supply_put(port);
 }
 
 static void upm6720_dc_work(struct work_struct *work)
@@ -798,8 +882,7 @@ static void upm6720_dc_work(struct work_struct *work)
 			dev_warn_ratelimited(chip->dev, "Direct charge stop pending: %d\n", ret);
 	}
 
-	if (port)
-		power_supply_put(port);
+	upm6720_put_port(chip, port);
 	if (chip->dc_state != UPM6720_DC_OFF)
 		queue_delayed_work(system_freezable_wq, &chip->dc_work,
 				   msecs_to_jiffies(UPM6720_DC_POLL_MS));
@@ -815,6 +898,7 @@ static int upm6720_input_set_property(struct power_supply *psy,
 {
 	struct nu2115 *chip = power_supply_get_drvdata(psy);
 	struct power_supply *port;
+	unsigned int control;
 	int ret = 0;
 
 	if (!chip->dc_enabled)
@@ -831,6 +915,18 @@ static int upm6720_input_set_property(struct power_supply *psy,
 			ret = -EBUSY;
 			goto unlock;
 		}
+
+		if (chip->rdev) {
+			scoped_guard(mutex, &chip->switch_lock)
+				ret = regmap_read(chip->regmap, UPM6720_REG_CTRL2, &control);
+			if (ret)
+				goto unlock;
+			if (control & (UPM6720_CHG_EN | UPM6720_OTG_EN)) {
+				ret = -EBUSY;
+				goto unlock;
+			}
+		}
+
 		chip->health = POWER_SUPPLY_HEALTH_UNKNOWN;
 		chip->idle_ticks = 0;
 		chip->busy_ticks = 0;
@@ -842,8 +938,7 @@ static int upm6720_input_set_property(struct power_supply *psy,
 		chip->dc_state = UPM6720_DC_STOPPING;
 		port = upm6720_get_port(chip);
 		ret = upm6720_finish(chip, port);
-		if (port)
-			power_supply_put(port);
+		upm6720_put_port(chip, port);
 		if (ret)
 			mod_delayed_work(system_freezable_wq, &chip->dc_work,
 					 msecs_to_jiffies(UPM6720_DC_POLL_MS));
@@ -1035,6 +1130,7 @@ static int nu2115_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	chip->dev = dev;
+	mutex_init(&chip->switch_lock);
 	chip->info = i2c_get_match_data(client);
 	if (!chip->info)
 		return -ENODEV;
@@ -1053,16 +1149,25 @@ static int nu2115_probe(struct i2c_client *client)
 
 	i2c_set_clientdata(client, chip);
 
+	sw = of_get_available_child_by_name(dev->of_node, "usb-otg-switch-regulator");
 	if (chip->info == &upm6720_info &&
 	    device_property_present(dev, "unisemi,vac-ovp-microvolt")) {
+		/* Open a switch left in OTG by a reset before programming OVP. */
+		if (sw) {
+			ret = regmap_test_bits(chip->regmap, UPM6720_REG_CTRL2, UPM6720_OTG_EN);
+			if (ret > 0)
+				ret = nu2115_switch_open(chip);
+			if (ret)
+				return dev_err_probe(dev, ret,
+						     "Failed to check the boot OTG switch\n");
+		}
+
 		ret = upm6720_init_input(chip);
 		if (ret)
 			return dev_err_probe(dev, ret,
 					     "Failed to configure input protection\n");
 	}
 
-	sw = of_get_available_child_by_name(dev->of_node,
-					    "usb-otg-switch-regulator");
 	dev_info(dev, "Detected charge pump, part ID 0x%02x\n", id);
 	if (!sw)
 		return 0;
@@ -1083,8 +1188,8 @@ static void nu2115_shutdown(struct i2c_client *client)
 	struct nu2115 *chip = i2c_get_clientdata(client);
 
 	upm6720_dc_release(chip);
-	if (chip->rdev && regulator_is_enabled_regmap(chip->rdev) > 0)
-		nu2115_switch_open(chip);
+	if (chip->rdev && nu2115_switch_is_enabled(chip->rdev) != 0)
+		nu2115_switch_disable(chip->rdev);
 }
 
 static int nu2115_suspend(struct device *dev)

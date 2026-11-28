@@ -328,7 +328,7 @@ static int mt6375_tcpc_set_vbus(struct tcpci *tcpci, struct tcpci_data *data,
 	if (ret)
 		return ret;
 
-	priv->vbus_on = source;
+	WRITE_ONCE(priv->vbus_on, source);
 
 	return 1;
 }
@@ -380,7 +380,7 @@ static irqreturn_t mt6375_tcpc_irq(int irq, void *dev_id)
 		return ret;
 
 	present = power & TCPC_POWER_STATUS_VBUS_PRES;
-	if (present && !priv->vbus_present && !priv->vbus_on)
+	if (present && !priv->vbus_present && !READ_ONCE(priv->vbus_on))
 		mod_delayed_work(system_wq, &priv->cc_work,
 				 msecs_to_jiffies(MT6375_CC_RECHECK_MS));
 	priv->vbus_present = present;
@@ -544,7 +544,8 @@ static int mt6375_tcpc_probe(struct platform_device *pdev)
 
 	priv->vbus = devm_regulator_get_optional(dev, "vbus");
 	if (IS_ERR(priv->vbus)) {
-		if (PTR_ERR(priv->vbus) != -ENODEV)
+		if (PTR_ERR(priv->vbus) != -ENODEV ||
+		    device_property_present(dev, "vbus-supply"))
 			return dev_err_probe(dev, PTR_ERR(priv->vbus),
 					     "Failed to get the VBUS regulator\n");
 		priv->vbus = NULL;
@@ -599,8 +600,32 @@ static int mt6375_tcpc_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static void mt6375_tcpc_stop_direct_charge(struct mt6375_tcpc *priv)
+{
+	const union power_supply_propval inhibit = {
+		.intval = POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE,
+	};
+	struct power_supply *input;
+	int ret;
+
+	if (!priv->vbus || !priv->tcpci_data.managed_pps_apdo)
+		return;
+
+	input = power_supply_get_by_reference(dev_fwnode(priv->dev),
+					      "mediatek,vbus-input-protection");
+	if (IS_ERR_OR_NULL(input))
+		return;
+
+	ret = power_supply_set_property(input, POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+					&inhibit);
+	power_supply_put(input);
+	if (ret)
+		dev_err(priv->dev, "Failed to quiesce direct charging: %d\n", ret);
+}
+
 static void mt6375_tcpc_remove(struct platform_device *pdev)
 {
+	mt6375_tcpc_stop_direct_charge(platform_get_drvdata(pdev));
 	dev_pm_clear_wake_irq(&pdev->dev);
 	device_init_wakeup(&pdev->dev, false);
 }
@@ -614,6 +639,9 @@ static void mt6375_tcpc_shutdown(struct platform_device *pdev)
 
 	disable_irq(priv->irq);
 	cancel_delayed_work_sync(&priv->cc_work);
+	mt6375_tcpc_stop_direct_charge(priv);
+	if (priv->vbus)
+		devm_release_action(&pdev->dev, mt6375_tcpc_unregister_port, priv->tcpci);
 	mt6375_tcpc_leave(priv->tcpci_data.regmap);
 }
 

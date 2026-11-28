@@ -41,6 +41,8 @@
 #include <linux/regulator/driver.h>
 #include <linux/workqueue.h>
 
+#include "pps-port.h"
+
 #define MT6375_REG_TM_PAS_CODE1		0x107
 #define MT6375_REG_CHG_TOP1		0x120
 #define MT6375_REG_CHG_TOP2		0x121
@@ -247,6 +249,7 @@ struct mt6375_chg {
 	struct iio_channel *connector_temp;
 	struct power_supply *pump;
 	struct power_supply *dc_port;
+	struct mutex boost_lock;	/* Boost register sequences */
 
 	struct delayed_work work;
 	struct notifier_block port_nb;
@@ -352,8 +355,8 @@ static int mt6375_otg_start(struct mt6375_chg *chg, struct regulator_dev *rdev)
 	}
 
 	/*
-	 * Without the TCPC nothing else knows what is on the port. Do not start
-	 * the boost against a charger or a USB host that already drives VBUS.
+	 * Do not start the boost against a charger or a USB host that already
+	 * drives VBUS. The switch has its own check on the connector side.
 	 */
 	ret = regmap_read(chg->regmap, MT6375_REG_CHG_STAT0, &stat);
 	if (ret)
@@ -362,6 +365,10 @@ static int mt6375_otg_start(struct mt6375_chg *chg, struct regulator_dev *rdev)
 		dev_err(chg->dev, "VBUS is present, not starting the boost\n");
 		return -EBUSY;
 	}
+
+	ret = regmap_field_write(chg->fields[F_CHG_EN], 0);
+	if (ret)
+		return ret;
 
 	/* Stock keeps this watchdog off. It may stop the boost at its end */
 	ret = regmap_update_bits(chg->regmap, MT6375_REG_CHG_WDT,
@@ -404,9 +411,16 @@ static int mt6375_otg_enable(struct regulator_dev *rdev)
 	struct mt6375_chg *chg = rdev_get_drvdata(rdev);
 	int ret;
 
-	mutex_lock(&chg->lock);
+	/* Charging policy can be waiting for PPS completion from TCPM. */
+	if (!mutex_trylock(&chg->lock))
+		return -EBUSY;
+	mutex_lock(&chg->boost_lock);
 	ret = mt6375_otg_start(chg, rdev);
+	mutex_unlock(&chg->boost_lock);
 	mutex_unlock(&chg->lock);
+
+	if (ret)
+		mod_delayed_work(system_freezable_wq, &chg->work, 0);
 
 	return ret;
 }
@@ -416,23 +430,22 @@ static int mt6375_otg_disable(struct regulator_dev *rdev)
 	struct mt6375_chg *chg = rdev_get_drvdata(rdev);
 	int ret;
 
-	mutex_lock(&chg->lock);
-	chg->boost = true;
-	ret = mt6375_chg_set_boost_params(chg, false);
-	if (ret)
-		goto out;
+	mutex_lock(&chg->boost_lock);
 
 	/* An I2C error does not say the chip missed the write */
 	ret = regulator_disable_regmap(rdev);
 	if (ret && regulator_is_enabled_regmap(rdev) != 0) {
-		mt6375_chg_set_boost_params(chg, true);
-		goto out;
+		ret = regulator_disable_regmap(rdev);
+		if (ret && regulator_is_enabled_regmap(rdev) != 0)
+			goto out;
 	}
 
+	/* Release the upstream switch even if the buck settings need a retry. */
+	chg->boost = mt6375_chg_set_boost_params(chg, false) != 0;
 	ret = 0;
-	chg->boost = false;
 out:
-	mutex_unlock(&chg->lock);
+	mutex_unlock(&chg->boost_lock);
+	mod_delayed_work(system_freezable_wq, &chg->work, 0);
 
 	return ret;
 }
@@ -698,6 +711,7 @@ static int mt6375_chg_check_boost(struct mt6375_chg *chg)
 {
 	int ret;
 
+	guard(mutex)(&chg->boost_lock);
 	ret = regmap_test_bits(chg->regmap, MT6375_REG_CHG_TOP1, MT6375_OTG_EN);
 	if (ret > 0 || (ret < 0 && chg->boost))
 		return 1;
@@ -1103,8 +1117,11 @@ static int mt6375_chg_input_limit(struct mt6375_chg *chg,
 	int limit = MT6375_CHG_USB_UA;
 	int max_ua;
 
-	port = power_supply_get_by_reference(dev_fwnode(chg->dev),
-					     "mediatek,usb-port");
+	if (chg->rdev)
+		port = pps_port_get(chg->dev, "mediatek,usb-port", false);
+	else
+		port = power_supply_get_by_reference(dev_fwnode(chg->dev),
+						     "mediatek,usb-port");
 	if (IS_ERR_OR_NULL(port))
 		return limit;
 
@@ -1135,7 +1152,10 @@ static int mt6375_chg_input_limit(struct mt6375_chg *chg,
 		limit = clamp(val.intval, MT6375_CHG_USB_UA, max_ua);
 
 put_port:
-	power_supply_put(port);
+	if (chg->rdev)
+		pps_port_put(port);
+	else
+		power_supply_put(port);
 
 	return limit;
 }
@@ -1282,8 +1302,12 @@ static void mt6375_chg_update_connector(struct mt6375_chg *chg,
 {
 	bool hot = chg->conn_hot;
 
-	if (!chg->connector_temp || chg->boost)
+	if (!chg->connector_temp)
 		return;
+
+	scoped_guard(mutex, &chg->boost_lock)
+		if (chg->boost)
+			return;
 
 	if (now->conn_err) {
 		if (!chg->conn_unknown)
@@ -1798,7 +1822,7 @@ static struct power_supply *mt6375_dc_supplier(struct device *dev,
 	return psy;
 }
 
-static int mt6375_chg_init_control(struct mt6375_chg *chg)
+static int mt6375_chg_init_control(struct mt6375_chg *chg, bool has_otg)
 {
 	struct device *dev = chg->dev;
 	struct power_supply *gauge;
@@ -1823,15 +1847,18 @@ static int mt6375_chg_init_control(struct mt6375_chg *chg)
 	}
 
 	if (device_property_present(dev, "mediatek,charge-pump")) {
-		if (!chg->connector_temp || chg->rdev)
+		if (!chg->connector_temp)
 			return -EINVAL;
 
 		chg->pump = mt6375_dc_supplier(dev, "mediatek,charge-pump");
 		if (IS_ERR(chg->pump))
 			return dev_err_probe(dev, PTR_ERR(chg->pump), "Charge pump unavailable\n");
-		chg->dc_port = mt6375_dc_supplier(dev, "mediatek,usb-port");
-		if (IS_ERR(chg->dc_port))
-			return dev_err_probe(dev, PTR_ERR(chg->dc_port), "PPS port unavailable\n");
+		if (!has_otg) {
+			chg->dc_port = mt6375_dc_supplier(dev, "mediatek,usb-port");
+			if (IS_ERR(chg->dc_port))
+				return dev_err_probe(dev, PTR_ERR(chg->dc_port),
+						     "PPS port unavailable\n");
+		}
 		gauge = mt6375_dc_supplier(dev, "mediatek,fuel-gauge");
 		if (IS_ERR(gauge))
 			return dev_err_probe(dev, PTR_ERR(gauge), "PPS fuel gauge unavailable\n");
@@ -1874,6 +1901,7 @@ static int mt6375_chg_probe(struct platform_device *pdev)
 
 	chg->dev = dev;
 	mutex_init(&chg->lock);
+	mutex_init(&chg->boost_lock);
 	/* It starts last, so that a failed probe leaves the chip alone */
 	INIT_DELAYED_WORK(&chg->work, mt6375_chg_work);
 	disable_delayed_work(&chg->work);
@@ -1894,13 +1922,19 @@ static int mt6375_chg_probe(struct platform_device *pdev)
 
 	otg = of_get_available_child_by_name(dev->of_node, "usb-otg-vbus-regulator");
 	if (otg) {
-		cfg.dev = dev;
-		cfg.driver_data = chg;
-		cfg.regmap = chg->regmap;
-		chg->rdev = devm_regulator_register(dev, &mt6375_otg_desc, &cfg);
-		if (IS_ERR(chg->rdev))
-			return dev_err_probe(dev, PTR_ERR(chg->rdev),
-					     "Failed to register the OTG regulator\n");
+		if (device_property_present(dev, "mediatek,charge-pump") &&
+		    !of_property_present(otg, "vbus-switch-supply"))
+			return -EINVAL;
+
+		/* Recover a boost left running by a reset during OTG. */
+		ret = regmap_test_bits(chg->regmap, MT6375_REG_CHG_TOP1, MT6375_OTG_EN);
+		if (ret > 0) {
+			ret = regmap_clear_bits(chg->regmap, MT6375_REG_CHG_TOP1, MT6375_OTG_EN);
+			if (!ret)
+				ret = mt6375_chg_set_boost_params(chg, false);
+		}
+		if (ret)
+			return dev_err_probe(dev, ret, "Failed to check the boot VBUS state\n");
 	}
 
 	/* Decides which attributes are writable, so this comes before that */
@@ -1918,13 +1952,24 @@ static int mt6375_chg_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, chg);
 
-	ret = mt6375_chg_init_control(chg);
+	ret = mt6375_chg_init_control(chg, !!otg);
 	if (ret)
 		return ret;
 
 	ret = mt6375_chg_init_irqs(pdev);
 	if (ret)
 		return ret;
+
+	/* A port may start sourcing as soon as the regulator is published. */
+	if (otg) {
+		cfg.dev = dev;
+		cfg.driver_data = chg;
+		cfg.regmap = chg->regmap;
+		chg->rdev = devm_regulator_register(dev, &mt6375_otg_desc, &cfg);
+		if (IS_ERR(chg->rdev))
+			return dev_err_probe(dev, PTR_ERR(chg->rdev),
+					     "Failed to register the OTG regulator\n");
+	}
 
 	if (chg->can_control)
 		mt6375_chg_start_work(chg);
