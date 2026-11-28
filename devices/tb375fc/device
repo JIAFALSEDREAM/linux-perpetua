@@ -1,0 +1,5 @@
+# Lenovo Xiaoxin Pad Pro 12.7 (2025)
+name='Lenovo Xiaoxin Pad Pro 12.7 (2025)'
+vendor=mediatek
+soc=mt6897
+boot=mediatek-lk

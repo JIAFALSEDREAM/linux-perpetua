@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/usb/mediatek,mt6375-tcpc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6375 USB Type-C Port Controller
+
+maintainers:
+  - buntOS contributors <buntos@localhost>
+
+description:
+  This module is part of the MT6375 MFD device. It is a USB Type-C port and
+  Power Delivery controller. Its interrupt comes from the MFD device, which
+  therefore needs one for this device to be there.
+
+properties:
+  compatible:
+    const: mediatek,mt6375-tcpc
+
+  mediatek,vbus-input-protection:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      VBUS input protection device whose configured overvoltage ceiling is
+      read before using the fixed sink PDOs of the connector.
+
+  vbus-supply:
+    description:
+      The regulator that sources VBUS, normally the boost of the charger of the
+      same chip. Not needed for a port that only sinks.
+
+  connector:
+    type: object
+    $ref: /schemas/connector/usb-connector.yaml#
+    unevaluatedProperties: false
+
+required:
+  - compatible
+  - connector
+
+additionalProperties: false

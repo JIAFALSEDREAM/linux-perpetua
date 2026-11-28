@@ -75,6 +75,7 @@ struct mtk_gpueb_mbox_chan_desc {
 };
 
 struct mtk_gpueb_mbox_variant {
+	bool needed_in_noirq;
 	const u8 num_channels;
 	const struct mtk_gpueb_mbox_chan_desc channels[] __counted_by(num_channels);
 };
@@ -155,6 +156,7 @@ static int mtk_gpueb_mbox_send_data(struct mbox_chan *chan, void *data)
 static int mtk_gpueb_mbox_startup(struct mbox_chan *chan)
 {
 	struct mtk_gpueb_mbox_chan *ch = chan->con_priv;
+	unsigned long irqflags = IRQF_SHARED | IRQF_ONESHOT;
 	int ret;
 
 	atomic_set(&ch->rx_status, 0);
@@ -168,8 +170,16 @@ static int mtk_gpueb_mbox_startup(struct mbox_chan *chan)
 
 	writel(BIT(ch->num), ch->ebm->mbox_ctl + GPUEB_MBOX_CTL_IRQ_CLR);
 
+	/*
+	 * MT6897's GPU domain uses synchronous GPUEB replies during
+	 * genpd's noirq transitions. The shared handlers on this SPI
+	 * all belong to channels of the same mailbox controller.
+	 */
+	if (ch->ebm->v->needed_in_noirq)
+		irqflags |= IRQF_NO_SUSPEND;
+
 	ret = devm_request_threaded_irq(ch->ebm->dev, ch->ebm->irq, mtk_gpueb_mbox_isr,
-					mtk_gpueb_mbox_thread, IRQF_SHARED | IRQF_ONESHOT,
+					mtk_gpueb_mbox_thread, irqflags,
 					ch->full_name, ch);
 	if (ret) {
 		dev_err(ch->ebm->dev, "Failed to request IRQ: %pe\n",
@@ -288,6 +298,7 @@ static int mtk_gpueb_mbox_probe(struct platform_device *pdev)
 }
 
 static const struct mtk_gpueb_mbox_variant mtk_gpueb_mbox_mt6897 = {
+	.needed_in_noirq = true,
 	.num_channels = 11,
 	.channels = {
 		{ "fast-dvfs-event", 0, 0x0000, 16, 0x00d8, 16 },

@@ -29,11 +29,8 @@ int mt7921_mcu_parse_response(struct mt76_dev *mdev, int cmd,
 	}
 
 	rxd = (struct mt76_connac2_mcu_rxd *)skb->data;
-	if (seq != rxd->seq) {
-		dev_info(mdev->dev, "EXPERIMENT cmd %08x seq %d got eid %02x ext %02x seq %u\n",
-			 cmd, seq, rxd->eid, rxd->ext_eid, rxd->seq);
+	if (seq != rxd->seq)
 		return -EAGAIN;
-	}
 
 	if (cmd == MCU_CMD(PATCH_SEM_CONTROL) ||
 	    cmd == MCU_CMD(PATCH_FINISH_REQ) ||
@@ -321,9 +318,7 @@ mt7921_mcu_rx_unsolicited_event(struct mt792x_dev *dev, struct sk_buff *skb)
 	struct mt76_connac2_mcu_rxd *rxd;
 
 	rxd = (struct mt76_connac2_mcu_rxd *)skb->data;
-	dev_info(dev->mt76.dev, "EXPERIMENT event %02x ext %02x seq %u len %u data %*ph\n",
-		 rxd->eid, rxd->ext_eid, rxd->seq, skb->len,
-		 min_t(int, skb->len - (int)sizeof(*rxd), 8), skb->data + sizeof(*rxd));
+
 	switch (rxd->eid) {
 	case MCU_EVENT_BSS_BEACON_LOSS:
 		mt7921_mcu_connection_loss_event(dev, skb);
@@ -386,11 +381,6 @@ void mt7921_mcu_rx_event(struct mt792x_dev *dev, struct sk_buff *skb)
 	}
 
 	rxd = (struct mt76_connac2_mcu_rxd *)skb->data;
-	dev_info(dev->mt76.dev, "EXPERIMENT rxev eid %02x ext %02x seq %u opt %02x len %u\n",
-		 rxd->eid, rxd->ext_eid, rxd->seq, rxd->option, skb->len);
-	if (rxd->eid == 0x0d)
-		dev_info(dev->mt76.dev, "EXPERIMENT scan done %*ph\n", 24,
-			 skb->data + sizeof(*rxd));
 
 	if (rxd->option & MCU_UNI_CMD_UNSOLICITED_EVENT) {
 		mt7921_mcu_uni_rx_unsolicited_event(dev, skb);
@@ -649,8 +639,6 @@ static int mt7921_mcu_get_nic_capability(struct mt792x_phy *mphy)
 		skb_pull(skb, sizeof(*tlv));
 
 		len = le32_to_cpu(tlv->len);
-		dev_info(phy->dev->dev, "EXPERIMENT nic cap tag %u len %d %*ph\n",
-			 le32_to_cpu(tlv->type), len, min(len, 16), skb->data);
 		if (skb->len < len)
 			break;
 
@@ -1048,7 +1036,7 @@ int mt7921_mcu_set_eeprom(struct mt792x_dev *dev)
 }
 EXPORT_SYMBOL_GPL(mt7921_mcu_set_eeprom);
 
-int mt7921_mcu_uni_bss_ps(struct mt792x_dev *dev, struct ieee80211_vif *vif)
+int mt7921_mcu_set_vif_ps(struct mt792x_dev *dev, struct ieee80211_vif *vif)
 {
 	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 	struct {
@@ -1080,6 +1068,20 @@ int mt7921_mcu_uni_bss_ps(struct mt792x_dev *dev, struct ieee80211_vif *vif)
 
 	if (vif->type != NL80211_IFTYPE_STATION)
 		return -EOPNOTSUPP;
+
+	if (dev->fw_legacy_cmd) {
+		struct {
+			u8 bss_idx;
+			u8 ps_mode;
+			u8 reserved[2];
+		} req = {
+			.bss_idx = mvif->bss_conf.mt76.idx,
+			.ps_mode = vif->cfg.ps ? 2 : 0,
+		};
+
+		return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_PS_PROFILE),
+					 &req, sizeof(req), false);
+	}
 
 	return mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(BSS_INFO_UPDATE),
 				 &ps_req, sizeof(ps_req), true);

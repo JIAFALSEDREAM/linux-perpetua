@@ -192,7 +192,8 @@ mt7921_mac_fill_rx(struct mt792x_dev *dev, struct sk_buff *skb)
 
 	memset(status, 0, sizeof(*status));
 
-	if (rxd1 & MT_RXD1_NORMAL_BAND_IDX)
+	/* The SoC reports the RF band here even though it has a single PHY. */
+	if ((rxd1 & MT_RXD1_NORMAL_BAND_IDX) && !dev->fw_legacy_cmd)
 		return -EINVAL;
 
 	if (!test_bit(MT76_STATE_RUNNING, &mphy->state))

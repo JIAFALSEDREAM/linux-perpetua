@@ -10,6 +10,7 @@
 #ifndef __AW88395_DEVICE_FILE_H__
 #define __AW88395_DEVICE_FILE_H__
 
+#include <linux/workqueue.h>
 #include "aw88395.h"
 #include "aw88395_data_type.h"
 #include "aw88395_lib.h"
@@ -24,6 +25,8 @@
 #define AW88395_FADE_IN_OUT_DEFAULT			(0)
 #define AW88395_CALI_RE_MAX				(15000)
 #define AW88395_CALI_RE_MIN				(4000)
+/* What the volume stays under until the speaker's resistance is known, -30 dB */
+#define AW88395_UNCALIBRATED_VOL			(30U * 8)
 #define AW88395_CALI_DELAY_CACL(value)			((value * 32) / 48)
 
 #define AW88395_DSP_RE_TO_SHOW_RE(re, shift)		(((re) * (1000)) >> (shift))
@@ -125,6 +128,26 @@ struct aw_vmax_desc {
 	unsigned int init_vmax;
 };
 
+/*
+ * The tuning file can lower the speaker voltage limit as the battery drains,
+ * so that the boost does not pull the supply down.
+ */
+#define AW88395_MONITOR_ROWS_MAX	8
+
+struct aw_monitor_row {
+	int min_mv;
+	int max_mv;
+	int vmax;
+};
+
+struct aw_monitor_desc {
+	struct delayed_work work;
+	unsigned int period_ms;
+	unsigned int num_rows;
+	struct aw_monitor_row rows[AW88395_MONITOR_ROWS_MAX];
+	const struct aw_monitor_row *cur;
+};
+
 struct aw_cali_delay_desc {
 	unsigned int delay;
 };
@@ -167,6 +190,7 @@ struct aw_device {
 
 	unsigned int channel;
 	unsigned int fade_step;
+	bool cali_required;
 	unsigned int prof_data_type;
 
 	struct i2c_client *i2c;
@@ -188,6 +212,7 @@ struct aw_device {
 	struct aw_volume_desc volume_desc;
 	struct aw_dsp_mem_desc dsp_mem_desc;
 	struct aw_vmax_desc vmax_desc;
+	struct aw_monitor_desc monitor_desc;
 
 	struct aw_cali_delay_desc cali_delay_desc;
 	struct aw_cali_desc cali_desc;
@@ -196,6 +221,7 @@ struct aw_device {
 
 int aw88395_init(struct aw_device **aw_dev, struct i2c_client *i2c, struct regmap *regmap);
 int aw88395_dev_init(struct aw_device *aw_dev, struct aw_container *aw_cfg);
+void aw88395_dev_exit(struct aw_device *aw_dev);
 int aw88395_dev_start(struct aw_device *aw_dev);
 int aw88395_dev_stop(struct aw_device *aw_dev);
 int aw88395_dev_fw_update(struct aw_device *aw_dev, bool up_dsp_fw_en, bool force_up_en);

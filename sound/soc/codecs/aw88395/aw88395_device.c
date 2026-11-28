@@ -12,7 +12,10 @@
 #include <linux/crc32.h>
 #include <linux/i2c.h>
 #include <linux/minmax.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/unaligned.h>
+#include "aw88395_data_type.h"
 #include "aw88395_device.h"
 #include "aw88395_reg.h"
 
@@ -255,12 +258,22 @@ static int aw_dev_dsp_fw_check(struct aw_device *aw_dev)
 	return 0;
 }
 
+static bool aw_dev_cali_re_valid(struct aw_device *aw_dev)
+{
+	return aw_dev->cali_desc.cali_re > AW88395_CALI_RE_MIN &&
+	       aw_dev->cali_desc.cali_re < AW88395_CALI_RE_MAX;
+}
+
 static int aw_dev_set_volume(struct aw_device *aw_dev, unsigned int value)
 {
 	struct aw_volume_desc *vol_desc = &aw_dev->volume_desc;
 	unsigned int reg_value;
 	u16 real_value, volume;
 	int ret;
+
+	/* The protection needs the speaker's resistance: stay low without it */
+	if (aw_dev->cali_required && !aw_dev_cali_re_valid(aw_dev))
+		value = max(value, AW88395_UNCALIBRATED_VOL);
 
 	volume = min((value + vol_desc->init_volume), (unsigned int)AW88395_MUTE_VOL);
 	real_value = db_to_reg_val(volume);
@@ -1375,6 +1388,165 @@ static int aw_dev_dsp_check(struct aw_device *aw_dev)
 	return ret;
 }
 
+/* The monitor section of an ACF file, little endian */
+#define AW_MONITOR_HDR_VER		0x00010100
+#define AW_MONITOR_EN			BIT(0)
+#define AW_MONITOR_VMAX_EN		BIT(4)
+#define AW_MONITOR_VOL_EN		BIT(6)
+#define AW_MONITOR_ROW_SIZE		12
+
+struct aw_monitor_hdr {
+	__le32 check_sum;
+	__le32 version;
+	char chip_type[16];
+	__le32 ui_ver;
+	__le32 monitor_time;
+	__le32 monitor_count;
+	__le32 enable_flag;
+	__le32 temp_alpha;
+	__le32 temp_num;
+	__le32 single_temp_size;
+	__le32 temp_offset;
+	__le32 vol_alpha;
+	__le32 vol_num;
+	__le32 single_vol_size;
+	__le32 vol_offset;
+	__le32 reserved[3];
+} __packed;
+
+static void aw_dev_monitor_parse(struct aw_device *aw_dev, const u8 *data, u32 len)
+{
+	struct aw_monitor_desc *desc = &aw_dev->monitor_desc;
+	const struct aw_monitor_hdr *hdr = (const void *)data;
+	u32 check_sum = 0, flags, num, offset, i;
+
+	if (len < sizeof(*hdr) || le32_to_cpu(hdr->version) != AW_MONITOR_HDR_VER)
+		goto invalid;
+
+	for (i = sizeof(hdr->check_sum); i < len; i++)
+		check_sum += data[i];
+	if (check_sum != le32_to_cpu(hdr->check_sum))
+		goto invalid;
+
+	flags = le32_to_cpu(hdr->enable_flag);
+	if ((flags & (AW_MONITOR_EN | AW_MONITOR_VMAX_EN | AW_MONITOR_VOL_EN)) !=
+	    (AW_MONITOR_EN | AW_MONITOR_VMAX_EN | AW_MONITOR_VOL_EN))
+		return;
+
+	num = le32_to_cpu(hdr->vol_num);
+	offset = le32_to_cpu(hdr->vol_offset);
+	if (!num || num > ARRAY_SIZE(desc->rows) ||
+	    le32_to_cpu(hdr->single_vol_size) != AW_MONITOR_ROW_SIZE ||
+	    offset > len || (len - offset) / AW_MONITOR_ROW_SIZE < num)
+		goto invalid;
+
+	for (i = 0; i < num; i++) {
+		const u8 *row = data + offset + i * AW_MONITOR_ROW_SIZE;
+
+		desc->rows[i].min_mv = (s16)get_unaligned_le16(row);
+		desc->rows[i].max_mv = (s16)get_unaligned_le16(row + 2);
+		desc->rows[i].vmax = (s32)get_unaligned_le32(row + 8);
+	}
+
+	desc->num_rows = num;
+	desc->period_ms = le32_to_cpu(hdr->monitor_time);
+	return;
+
+invalid:
+	dev_warn(aw_dev->dev, "ignoring an invalid monitor section\n");
+}
+
+/* The section of this channel in a file with one section per channel */
+static void aw_dev_monitor_load(struct aw_device *aw_dev, struct aw_container *aw_cfg)
+{
+	const struct aw_cfg_hdr *hdr = (const void *)aw_cfg->data;
+	const struct aw_cfg_dde *dde;
+	u32 i;
+
+	if (hdr->hdr_version != AW88395_CFG_HDR_VER)
+		return;
+
+	dde = (const void *)(aw_cfg->data + hdr->hdr_offset);
+	for (i = 0; i < hdr->ddt_num; i++) {
+		if (dde[i].data_type == ACF_SEC_TYPE_MONITOR &&
+		    dde[i].type == AW88395_DEV_DEFAULT_TYPE_ID &&
+		    dde[i].dev_index == aw_dev->channel) {
+			aw_dev_monitor_parse(aw_dev, aw_cfg->data + dde[i].data_offset,
+					     dde[i].data_size);
+			return;
+		}
+	}
+}
+
+/* A row covers a voltage range and the gaps between them are the hysteresis */
+static const struct aw_monitor_row *aw_dev_monitor_row(struct aw_monitor_desc *desc, int mv)
+{
+	unsigned int i;
+
+	for (i = 0; i < desc->num_rows; i++) {
+		const struct aw_monitor_row *row = &desc->rows[i];
+
+		if (desc->cur ? (mv >= row->min_mv && mv <= row->max_mv) : mv >= row->min_mv)
+			return row;
+	}
+
+	return desc->cur;
+}
+
+static void aw_dev_monitor_update(struct aw_device *aw_dev)
+{
+	struct aw_monitor_desc *desc = &aw_dev->monitor_desc;
+	const struct aw_monitor_row *row;
+	unsigned int val;
+	int ret;
+
+	ret = regmap_read(aw_dev->regmap, AW88395_VBAT_REG, &val);
+	if (ret)
+		return;
+
+	row = aw_dev_monitor_row(desc, val * AW88395_VBAT_RANGE / AW88395_VBAT_INT_10BIT);
+	if (!row || row == desc->cur)
+		return;
+
+	ret = aw_dev_dsp_write(aw_dev, AW88395_DSP_REG_VMAX,
+			       (u16)((s16)aw_dev->vmax_desc.init_vmax + (s16)row->vmax),
+			       AW_DSP_16_DATA);
+	if (ret)
+		return;
+
+	desc->cur = row;
+	dev_dbg(aw_dev->dev, "vmax %d at %u\n", row->vmax, val);
+}
+
+static void aw_dev_monitor_work(struct work_struct *work)
+{
+	struct aw_monitor_desc *desc = container_of(to_delayed_work(work),
+						    struct aw_monitor_desc, work);
+	struct aw_device *aw_dev = container_of(desc, struct aw_device, monitor_desc);
+
+	aw_dev_monitor_update(aw_dev);
+	queue_delayed_work(system_dfl_wq, &desc->work, msecs_to_jiffies(desc->period_ms));
+}
+
+/* The DSP gets a new copy of its configuration on every start */
+static void aw_dev_monitor_start(struct aw_device *aw_dev)
+{
+	struct aw_monitor_desc *desc = &aw_dev->monitor_desc;
+
+	if (!desc->num_rows)
+		return;
+
+	desc->cur = NULL;
+	aw_dev_monitor_update(aw_dev);
+	queue_delayed_work(system_dfl_wq, &desc->work, msecs_to_jiffies(desc->period_ms));
+}
+
+static void aw_dev_monitor_stop(struct aw_device *aw_dev)
+{
+	if (aw_dev->monitor_desc.num_rows)
+		cancel_delayed_work_sync(&aw_dev->monitor_desc.work);
+}
+
 static void aw_dev_update_cali_re(struct aw_cali_desc *cali_desc)
 {
 	struct aw_device *aw_dev =
@@ -1448,6 +1620,9 @@ int aw88395_dev_start(struct aw_device *aw_dev)
 	/* enable tx feedback */
 	aw_dev_i2s_tx_enable(aw_dev, true);
 
+	/* the limit for this battery voltage is in place before any sound */
+	aw_dev_monitor_start(aw_dev);
+
 	/* close mute */
 	aw88395_dev_mute(aw_dev, false);
 	/* clear inturrupt */
@@ -1486,6 +1661,8 @@ int aw88395_dev_stop(struct aw_device *aw_dev)
 	}
 
 	aw_dev->status = AW88395_DEV_PW_OFF;
+
+	aw_dev_monitor_stop(aw_dev);
 
 	/* set mute */
 	aw88395_dev_mute(aw_dev, true);
@@ -1536,6 +1713,7 @@ int aw88395_dev_init(struct aw_device *aw_dev, struct aw_container *aw_cfg)
 		dev_err(aw_dev->dev, "aw_dev acf parse failed");
 		return -EINVAL;
 	}
+	aw_dev_monitor_load(aw_dev, aw_cfg);
 	aw_dev->fade_in_time = AW88395_1000_US / 10;
 	aw_dev->fade_out_time = AW88395_1000_US >> 1;
 	aw_dev->prof_cur = aw_dev->prof_info.prof_desc[0].id;
@@ -1598,10 +1776,17 @@ static int aw_dev_init(struct aw_device *aw_dev)
 
 	aw_dev->fade_step = AW88395_VOLUME_STEP_DB;
 	aw_dev->volume_desc.ctl_volume = AW88395_VOL_DEFAULT_VALUE;
+	INIT_DELAYED_WORK(&aw_dev->monitor_desc.work, aw_dev_monitor_work);
 	aw88395_parse_channel_dt(aw_dev);
 
 	return 0;
 }
+
+void aw88395_dev_exit(struct aw_device *aw_dev)
+{
+	aw_dev_monitor_stop(aw_dev);
+}
+EXPORT_SYMBOL_GPL(aw88395_dev_exit);
 
 int aw88395_dev_get_profile_count(struct aw_device *aw_dev)
 {
@@ -1681,6 +1866,8 @@ int aw88395_init(struct aw_device **aw_dev, struct i2c_client *i2c, struct regma
 
 	(*aw_dev)->i2c = i2c;
 	(*aw_dev)->dev = &i2c->dev;
+	(*aw_dev)->cali_required = device_property_read_bool(&i2c->dev,
+							     "awinic,calibration-required");
 	(*aw_dev)->regmap = regmap;
 	mutex_init(&(*aw_dev)->dsp_lock);
 

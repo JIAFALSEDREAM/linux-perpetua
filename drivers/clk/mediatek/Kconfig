@@ -373,6 +373,26 @@ config COMMON_CLK_MT6797_VENCSYS
 	help
 	  This driver supports MediaTek MT6797 vencsys clocks.
 
+config COMMON_CLK_MT6897
+	tristate "Clock driver for MediaTek MT6897"
+	depends on ARM64 || COMPILE_TEST
+	select COMMON_CLK_MEDIATEK
+	select REGMAP_MMIO
+	default ARCH_MEDIATEK
+	help
+	  This driver supports the audio PLLs, muxes and peripheral bus gates
+	  on the MediaTek MT6897 (Dimensity 8300).
+
+config COMMON_CLK_MT6897_IMP_IIC_WRAP
+	tristate "Clock driver for MediaTek MT6897 imp_iic_wrap"
+	depends on COMMON_CLK_MT6897
+	default COMMON_CLK_MT6897
+	help
+	  This driver supports the MediaTek MT6897 I2C clock gates in the five
+	  imp_iic_wrap blocks. All I2C controllers of the SoC take their main
+	  clock from one of these gates. Say Y or M here when a device on the
+	  I2C buses is used.
+
 config COMMON_CLK_MT7622
 	tristate "Clock driver for MediaTek MT7622"
 	depends on ARCH_MEDIATEK || COMPILE_TEST

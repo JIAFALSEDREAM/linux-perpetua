@@ -63,7 +63,7 @@ def parse_dts(text):
 
 
 def strings(value):
-    return set(re.findall(r'"((?:[^"\\]|\\.)*)"', value or ''))
+    return re.findall(r'"((?:[^"\\]|\\.)*)"', value or '')
 
 
 def child(node, *path):
@@ -93,8 +93,10 @@ def decompile(dtb, objdir):
 
 def identity(tree):
     handoff = child(tree, 'chosen', 'fdt-handoff') or {}
-    return {key: strings(handoff.get('stock-' + key))
-            for key in ['compatible', 'model', 'bootargs']}
+    result = {key: set(strings(handoff.get('stock-' + key)))
+              for key in ['compatible', 'model', 'bootargs']}
+    result['stock-string'] = strings(handoff.get('stock-string'))
+    return result
 
 
 def disjoint(a, b):
@@ -102,6 +104,10 @@ def disjoint(a, b):
     if a['compatible'] and b['compatible'] and not a['compatible'] & b['compatible']:
         return True
     if a['model'] and b['model'] and not a['model'] & b['model']:
+        return True
+
+    x, y = a['stock-string'], b['stock-string']
+    if len(x) == len(y) == 3 and x[:2] == y[:2] and x[2] != y[2]:
         return True
 
     def conflict(x, y):
@@ -205,6 +211,10 @@ def main():
         check(mine['compatible'], 'fdt-handoff: stock-compatible', 'required')
         check(mine['model'] or mine['bootargs'], 'fdt-handoff: stock-model or stock-bootargs',
               'a root compatible names a SoC that many devices share; name the device too')
+        if 'stock-string' in handoff:
+            match = mine['stock-string']
+            check(len(match) == 3 and all(match) and match[0].startswith('/'),
+                  'fdt-handoff: stock-string', 'expected absolute node path, property and value')
         known = phandles(tree, set())
         for name, node in handoff.get('/nodes', {}).items():
             # stock-key is optional: without it the property is the address.

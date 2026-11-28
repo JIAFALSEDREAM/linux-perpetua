@@ -15,19 +15,26 @@
 
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
+#include <drm/drm_connector.h>
+#include <drm/drm_crtc.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
-#include <drm/drm_probe_helper.h>
+
+struct nt36532_mode {
+	struct drm_display_mode mode;
+	u8 rate_ctrl[2];
+};
 
 struct nt36532_desc {
-	const struct drm_display_mode *mode;
+	const struct nt36532_mode *const *modes;
+	unsigned int num_modes;
 	unsigned long hs_rate;
-	void (*init)(struct mipi_dsi_multi_context *ctx);
 };
 
 struct nt36532 {
 	struct drm_panel panel;
+	struct drm_connector *connector;
 	struct mipi_dsi_device *dsi;
 	const struct nt36532_desc *desc;
 	struct regulator *vddi;
@@ -57,7 +64,8 @@ static inline struct nt36532 *to_nt36532(struct drm_panel *panel)
 		nt36532_write(ctx, 0xfb, 0x01);				\
 	} while (0)
 
-static void tb373fu_tianma_init(struct mipi_dsi_multi_context *ctx)
+static void nt36532_tianma_init(struct mipi_dsi_multi_context *ctx,
+			       const struct nt36532_mode *mode)
 {
 	nt36532_page(ctx, 0x24);
 	nt36532_write(ctx, 0x93, 0x1a, 0x00);
@@ -111,8 +119,27 @@ static void tb373fu_tianma_init(struct mipi_dsi_multi_context *ctx)
 	nt36532_write(ctx, 0x35, 0x00);
 	nt36532_write(ctx, 0x3b, 0x03, 0xb8, 0x1a, 0x0a, 0x0a, 0x00);
 	nt36532_write(ctx, 0x9d, 0x01);
-	nt36532_write(ctx, 0xb2, 0x80);
-	nt36532_write(ctx, 0xb3, 0x00);
+	mipi_dsi_generic_write_var_seq_multi(ctx, 0xb2, mode->rate_ctrl[0]);
+	mipi_dsi_generic_write_var_seq_multi(ctx, 0xb3, mode->rate_ctrl[1]);
+}
+
+static const struct nt36532_mode *nt36532_current_mode(struct nt36532 *nt)
+{
+	const struct nt36532_desc *desc = nt->desc;
+	struct drm_connector *connector = nt->connector;
+	const struct drm_display_mode *mode;
+	unsigned int i;
+
+	if (!connector || !connector->state || !connector->state->crtc)
+		return desc->modes[0];
+
+	mode = &connector->state->crtc->state->mode;
+	for (i = 0; i < desc->num_modes; i++)
+		if (drm_mode_match(mode, &desc->modes[i]->mode,
+				   DRM_MODE_MATCH_TIMINGS | DRM_MODE_MATCH_CLOCK))
+			return desc->modes[i];
+
+	return desc->modes[0];
 }
 
 static int nt36532_prepare(struct drm_panel *panel)
@@ -143,7 +170,7 @@ static int nt36532_prepare(struct drm_panel *panel)
 	gpiod_set_value_cansleep(nt->reset_gpio, 0);
 	usleep_range(10000, 11000);
 
-	nt->desc->init(&ctx);
+	nt36532_tianma_init(&ctx, nt36532_current_mode(nt));
 	mipi_dsi_dcs_exit_sleep_mode_multi(&ctx);
 	mipi_dsi_msleep(&ctx, 150);
 	mipi_dsi_dcs_set_display_on_multi(&ctx);
@@ -189,8 +216,26 @@ static int nt36532_get_modes(struct drm_panel *panel,
 			     struct drm_connector *connector)
 {
 	struct nt36532 *nt = to_nt36532(panel);
+	const struct nt36532_desc *desc = nt->desc;
+	const struct drm_display_mode *preferred = &desc->modes[0]->mode;
+	unsigned int i;
 
-	return drm_connector_helper_get_modes_fixed(connector, nt->desc->mode);
+	nt->connector = connector;
+	connector->display_info.width_mm = preferred->width_mm;
+	connector->display_info.height_mm = preferred->height_mm;
+
+	for (i = 0; i < desc->num_modes; i++) {
+		struct drm_display_mode *mode;
+
+		mode = drm_mode_duplicate(connector->dev, &desc->modes[i]->mode);
+		if (!mode)
+			break;
+		if (i == 0)
+			mode->type |= DRM_MODE_TYPE_PREFERRED;
+		drm_mode_probed_add(connector, mode);
+	}
+
+	return i;
 }
 
 static const struct drm_panel_funcs nt36532_funcs = {
@@ -206,12 +251,13 @@ static const struct drm_panel_funcs nt36532_funcs = {
 static int nt36532_dsc_init(struct nt36532 *nt)
 {
 	struct drm_dsc_config *dsc = &nt->dsc;
+	const struct drm_display_mode *mode = &nt->desc->modes[0]->mode;
 	int ret;
 
 	dsc->dsc_version_major = 1;
 	dsc->dsc_version_minor = 1;
-	dsc->pic_width = nt->desc->mode->hdisplay / 2;
-	dsc->pic_height = nt->desc->mode->vdisplay;
+	dsc->pic_width = mode->hdisplay / 2;
+	dsc->pic_height = mode->vdisplay;
 	dsc->slice_count = 2;
 	dsc->slice_width = dsc->pic_width / dsc->slice_count;
 	dsc->slice_height = 20;
@@ -299,22 +345,57 @@ static void nt36532_remove(struct mipi_dsi_device *dsi)
 }
 
 /* The 144 Hz mode; the frame is 2 x 1472 pixels wide, one stripe per link. */
-static const struct drm_display_mode tb373fu_tianma_mode = {
-	DRM_MODE("2944x1840", DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
-		 890618, 2944, 2944 + 36, 2944 + 36 + 6, 2944 + 36 + 6 + 31, 0,
-		 1840, 1840 + 26, 1840 + 26 + 2, 1840 + 26 + 2 + 182, 0, 0),
-	.width_mm = 274,
-	.height_mm = 171,
+static const struct nt36532_mode tianma_mode_144hz = {
+	.mode = {
+		DRM_MODE("2944x1840", DRM_MODE_TYPE_DRIVER,
+			 890618, 2944, 2944 + 36, 2944 + 36 + 6, 2944 + 36 + 6 + 31, 0,
+			 1840, 1840 + 26, 1840 + 26 + 2, 1840 + 26 + 2 + 182, 0, 0),
+		.width_mm = 274,
+		.height_mm = 171,
+	},
+	.rate_ctrl = { 0x80, 0x00 },
+};
+
+/*
+ * The MediaTek DPU takes per-link horizontal porches for this bonded
+ * DSI panel.
+ */
+static const struct nt36532_mode tianma_mode_120hz = {
+	.mode = {
+		DRM_MODE("2944x1840", DRM_MODE_TYPE_DRIVER,
+			 770472, 2944, 2944 + 90, 2944 + 90 + 10, 2944 + 90 + 10 + 88, 0,
+			 1840, 1840 + 26, 1840 + 26 + 2, 1840 + 26 + 2 + 182, 0, 0),
+		.width_mm = 274,
+		.height_mm = 171,
+	},
+	.rate_ctrl = { 0x91, 0x40 },
+};
+
+static const struct nt36532_mode *const tb373fu_tianma_modes[] = {
+	&tianma_mode_144hz,
+};
+
+/* The TB375FC pen reports at 120 Hz. */
+static const struct nt36532_mode *const tb375fc_tianma_modes[] = {
+	&tianma_mode_120hz,
+	&tianma_mode_144hz,
 };
 
 static const struct nt36532_desc tb373fu_tianma = {
-	.mode = &tb373fu_tianma_mode,
+	.modes = tb373fu_tianma_modes,
+	.num_modes = ARRAY_SIZE(tb373fu_tianma_modes),
 	.hs_rate = 998137000,
-	.init = tb373fu_tianma_init,
+};
+
+static const struct nt36532_desc tb375fc_tianma = {
+	.modes = tb375fc_tianma_modes,
+	.num_modes = ARRAY_SIZE(tb375fc_tianma_modes),
+	.hs_rate = 998137000,
 };
 
 static const struct of_device_id nt36532_of_match[] = {
 	{ .compatible = "lenovo,tb373fu-tianma-nt36532", .data = &tb373fu_tianma },
+	{ .compatible = "lenovo,tb375fc-tianma-nt36532", .data = &tb375fc_tianma },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, nt36532_of_match);

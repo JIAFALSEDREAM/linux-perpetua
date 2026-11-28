@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mfd/mediatek,mt6375.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6375 SubPMIC
+
+maintainers:
+  - buntOS contributors <buntos@localhost>
+
+description: |
+  MT6375 has a single cell battery charger with a boost for USB VBUS, a USB
+  Type-C and PD controller, a fuel gauge and ADCs. It answers on one I2C
+  address per block and reg gives the one of the charger block.
+
+properties:
+  compatible:
+    const: mediatek,mt6375
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  charger:
+    $ref: /schemas/power/supply/mediatek,mt6375-charger.yaml#
+
+  tcpc:
+    $ref: /schemas/usb/mediatek,mt6375-tcpc.yaml#
+
+required:
+  - compatible
+  - reg
+
+dependencies:
+  tcpc: [interrupts]
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        pmic@34 {
+            compatible = "mediatek,mt6375";
+            reg = <0x34>;
+            interrupt-parent = <&pio>;
+            interrupts = <7 IRQ_TYPE_LEVEL_LOW>;
+
+            charger {
+                compatible = "mediatek,mt6375-charger";
+            };
+
+            tcpc {
+                compatible = "mediatek,mt6375-tcpc";
+
+                connector {
+                    compatible = "usb-c-connector";
+                    label = "USB-C";
+                    data-role = "device";
+                    power-role = "sink";
+                    typec-power-opmode = "default";
+                    pd-disable;
+                };
+            };
+        };
+    };

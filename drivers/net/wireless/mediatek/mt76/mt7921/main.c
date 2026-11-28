@@ -722,7 +722,7 @@ static void mt7921_bss_info_changed(struct ieee80211_hw *hw,
 		mt7921_mcu_set_tx(dev, vif);
 
 	if (changed & BSS_CHANGED_PS)
-		mt7921_mcu_uni_bss_ps(dev, vif);
+		mt7921_mcu_set_vif_ps(dev, vif);
 
 	if (changed & BSS_CHANGED_CQM)
 		mt7921_mcu_set_rssimonitor(dev, vif);
@@ -950,7 +950,8 @@ mt7921_ampdu_action(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	if (!txq)
 		return -EINVAL;
 
-	if (dev->fw_legacy_cmd) /* EXPERIMENT: no Block Ack yet */
+	/* BA setup below requires unified station commands. */
+	if (dev->fw_legacy_cmd)
 		return -EOPNOTSUPP;
 
 	mtxq = (struct mt76_txq *)txq->drv_priv;

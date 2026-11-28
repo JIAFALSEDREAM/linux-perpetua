@@ -186,8 +186,10 @@ allOf:
     then:
       properties:
         access-controllers:
+          minItems: 1
           items:
             - description: handle to the INFRA bus protection register block
+            - description: handle to the VLP bus protection register block for the PCIe domains
 
   - if:
       properties:

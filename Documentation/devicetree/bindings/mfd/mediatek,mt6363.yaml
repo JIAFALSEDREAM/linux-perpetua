@@ -50,6 +50,13 @@ properties:
   "#interrupt-cells":
     const: 3
 
+  audio-codec:
+    type: object
+    $ref: /schemas/sound/mediatek,mt6368-sound.yaml#
+    unevaluatedProperties: false
+    description:
+      The audio codec of the MT6368.
+
   keys:
     type: object
     $ref: /schemas/input/mediatek,pmic-keys.yaml#

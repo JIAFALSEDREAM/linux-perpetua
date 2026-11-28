@@ -84,7 +84,22 @@ static int set_dailink_daifmt(struct device_node *sub_node,
 	return 0;
 }
 
-int parse_dai_link_info(struct snd_soc_card *card)
+struct mtk_dai_link_ref {
+	struct snd_soc_dai_link *link;
+	struct snd_soc_dai_link_component *original_codecs;
+	unsigned int original_num_codecs;
+};
+
+static void mtk_release_link_codecs(void *data)
+{
+	struct mtk_dai_link_ref *ref = data;
+
+	snd_soc_of_put_dai_link_codecs(ref->link);
+	ref->link->codecs = ref->original_codecs;
+	ref->link->num_codecs = ref->original_num_codecs;
+}
+
+static int mtk_parse_dai_link_info(struct snd_soc_card *card, bool managed)
 {
 	struct device *dev = card->dev;
 	struct snd_soc_dai_link *dai_link;
@@ -93,6 +108,8 @@ int parse_dai_link_info(struct snd_soc_card *card)
 
 	/* Loop over all the dai link sub nodes */
 	for_each_available_child_of_node_scoped(dev->of_node, sub_node) {
+		struct mtk_dai_link_ref *ref = NULL;
+
 		if (of_property_read_string(sub_node, "link-name",
 					    &dai_link_name))
 			return -EINVAL;
@@ -105,9 +122,29 @@ int parse_dai_link_info(struct snd_soc_card *card)
 		if (i >= card->num_links)
 			return -EINVAL;
 
+		if (managed) {
+			ref = devm_kmalloc(dev, sizeof(*ref), GFP_KERNEL);
+			if (!ref)
+				return -ENOMEM;
+			ref->link = dai_link;
+			ref->original_codecs = dai_link->codecs;
+			ref->original_num_codecs = dai_link->num_codecs;
+		}
+
 		ret = set_card_codec_info(dev, sub_node, dai_link);
-		if (ret < 0)
+		if (ret < 0) {
+			if (ref) {
+				dai_link->codecs = ref->original_codecs;
+				dai_link->num_codecs = ref->original_num_codecs;
+			}
 			return ret;
+		}
+
+		if (ref) {
+			ret = devm_add_action_or_reset(dev, mtk_release_link_codecs, ref);
+			if (ret)
+				return ret;
+		}
 
 		ret = set_dailink_daifmt(sub_node, dai_link);
 		if (ret < 0)
@@ -115,6 +152,11 @@ int parse_dai_link_info(struct snd_soc_card *card)
 	}
 
 	return 0;
+}
+
+int parse_dai_link_info(struct snd_soc_card *card)
+{
+	return mtk_parse_dai_link_info(card, false);
 }
 EXPORT_SYMBOL_GPL(parse_dai_link_info);
 
@@ -304,7 +346,8 @@ int mtk_soundcard_common_probe(struct platform_device *pdev)
 	}
 
 	if (!needs_legacy_probe) {
-		ret = parse_dai_link_info(card);
+		/* ASoC can defer binding after register_card() returns success. */
+		ret = mtk_parse_dai_link_info(card, true);
 		if (ret)
 			goto err_restore_dais;
 	} else {
@@ -315,19 +358,12 @@ int mtk_soundcard_common_probe(struct platform_device *pdev)
 
 	if (pdata->soc_probe) {
 		ret = pdata->soc_probe(soc_card_data, needs_legacy_probe);
-		if (ret) {
-			if (!needs_legacy_probe)
-				clean_card_reference(card);
+		if (ret)
 			goto err_restore_dais;
-		}
 	}
 	snd_soc_card_set_drvdata(card, soc_card_data);
 
 	ret = devm_snd_soc_register_card(&pdev->dev, card);
-
-	if (!needs_legacy_probe)
-		clean_card_reference(card);
-
 	if (ret) {
 		dev_err_probe(&pdev->dev, ret, "Cannot register card\n");
 		goto err_restore_dais;

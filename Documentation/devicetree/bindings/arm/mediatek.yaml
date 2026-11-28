@@ -75,6 +75,7 @@ properties:
       - items:
           - enum:
               - lenovo,tb373fu
+              - lenovo,tb375fc
           - const: mediatek,mt6897
       - items:
           - enum:

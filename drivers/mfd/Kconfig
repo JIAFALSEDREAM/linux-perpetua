@@ -1138,6 +1138,22 @@ config MFD_MT6370
 	  This driver can also be built as a module. If so, the module
 	  will be called "mt6370".
 
+config MFD_MT6375
+	tristate "MediaTek MT6375 SubPMIC"
+	select MFD_CORE
+	select REGMAP
+	select REGMAP_IRQ
+	depends on I2C
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	help
+	  Say Y here to enable MT6375 SubPMIC functional support. The chip has
+	  a battery charger with a boost for USB VBUS, a USB Type-C and PD
+	  controller, a fuel gauge and ADCs. This core driver provides register
+	  access for the charger, plus register and interrupt access for the
+	  Type-C controller.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called "mt6375".
 config MFD_MT6397
 	tristate "MediaTek MT6397 PMIC Support"
 	select MFD_CORE

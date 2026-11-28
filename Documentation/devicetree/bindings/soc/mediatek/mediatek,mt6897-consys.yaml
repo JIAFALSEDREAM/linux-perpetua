@@ -74,6 +74,9 @@ properties:
     description: The second 3.3 V supply of the front end.
 
 patternProperties:
+  "^bluetooth@[0-9a-f]+$":
+    $ref: /schemas/net/bluetooth/mediatek,mt6897-bluetooth.yaml#
+
   "^wifi@[0-9a-f]+$":
     type: object
     $ref: /schemas/net/wireless/mediatek,mt76.yaml#

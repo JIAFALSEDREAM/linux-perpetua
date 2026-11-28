@@ -71,6 +71,15 @@ config MTK_REGULATOR_COUPLER
 	default ARCH_MEDIATEK
 	depends on REGULATOR
 
+config MTK_MCUPM
+	bool "MediaTek MCUPM time base"
+	depends on ARCH_MEDIATEK && ARM64
+	help
+	  The MCUPM firmware of the MT6897 does not finish its init until the
+	  kernel has given it a time base. Until then the firmware at EL3
+	  rejects every PSCI CPU_SUSPEND, and the CPU idle states in the device
+	  tree are never entered. Say yes on that SoC.
+
 config MTK_MMSYS
 	tristate "MediaTek MMSYS Support"
 	default ARCH_MEDIATEK

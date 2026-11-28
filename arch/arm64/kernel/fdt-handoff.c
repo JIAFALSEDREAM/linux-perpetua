@@ -141,6 +141,33 @@ static bool __init fdt_handoff_holds(const void *stock, const char *bootargs,
 	}
 }
 
+/* Match one single-string property at an absolute path in the stock tree. */
+static int __init fdt_handoff_match_string(const void *stock, const void *mainline,
+					   int handoff)
+{
+	const char *key = "stock-string";
+	const char *path, *property, *expected, *actual;
+	int count, node, len, expected_len;
+
+	count = fdt_stringlist_count(mainline, handoff, key);
+	if (count == -FDT_ERR_NOTFOUND)
+		return 0;
+	if (count != 3)
+		return -FDT_ERR_BADVALUE;
+
+	path = fdt_stringlist_get(mainline, handoff, key, 0, NULL);
+	property = fdt_stringlist_get(mainline, handoff, key, 1, NULL);
+	expected = fdt_stringlist_get(mainline, handoff, key, 2, &expected_len);
+	if (path[0] != '/' || !*property || !expected_len)
+		return -FDT_ERR_BADVALUE;
+
+	node = fdt_path_offset(stock, path);
+	actual = fdt_getprop(stock, node, property, &len);
+	if (!actual || len != expected_len + 1 || memcmp(actual, expected, len))
+		return -FDT_ERR_NOTFOUND;
+	return 0;
+}
+
 /*
  * Matches the bootloader's tree STOCK against the description HANDOFF in the
  * built-in tree MAINLINE: it must hold one string of every identity property
@@ -172,7 +199,7 @@ static int __init fdt_handoff_match(const void *stock, const char *bootargs,
 		if (!held)
 			return -FDT_ERR_NOTFOUND;
 	}
-	return 0;
+	return fdt_handoff_match_string(stock, mainline, handoff);
 }
 
 static int __init fdt_handoff_add_range(struct fdt_handoff_range *ranges, int *count,
@@ -530,6 +557,76 @@ static int __init fdt_handoff_write_memory(void *output, const void *stock,
 }
 
 /*
+ * Some bootloaders allocate the device's firmware or DMA pool only when
+ * they initialize that device. The built-in reg alone cannot attest to that
+ * allocation. Only a reservation provided by the bootloader qualifies.
+ */
+static int __init fdt_handoff_filter_devices(void *output, const void *builtin,
+					     int handoff, const void *stock,
+					     const struct fdt_handoff_work *work)
+{
+	const fdt32_t *devices;
+	int len;
+
+	devices = fdt_getprop(builtin, handoff, "require-firmware-reservation", &len);
+	if (!devices)
+		return len == -FDT_ERR_NOTFOUND ? 0 : len;
+	if (!len || len % sizeof(*devices))
+		return -FDT_ERR_BADVALUE;
+
+	for (int i = 0; i < len / (int)sizeof(*devices); i++) {
+		const fdt32_t *region, *reg;
+		u64 base, bytes;
+		int target, pool, parent, size, na, ns, ret;
+		bool reserved = false;
+
+		target = fdt_node_offset_by_phandle(output, fdt32_ld(devices + i));
+		if (target < 0)
+			return -FDT_ERR_BADPHANDLE;
+		region = fdt_getprop(output, target, "memory-region", &size);
+		if (!region || size != sizeof(*region))
+			return -FDT_ERR_BADVALUE;
+		pool = fdt_node_offset_by_phandle(output, fdt32_ld(region));
+		if (pool < 0)
+			return -FDT_ERR_BADPHANDLE;
+		parent = fdt_parent_offset(output, pool);
+		if (parent != fdt_path_offset(output, "/reserved-memory"))
+			return -FDT_ERR_BADVALUE;
+		na = fdt_address_cells(output, parent);
+		ns = fdt_size_cells(output, parent);
+		reg = fdt_getprop(output, pool, "reg", &size);
+		if (!reg || na < 1 || na > 2 || ns < 1 || ns > 2 ||
+		    size != (na + ns) * 4)
+			return -FDT_ERR_BADVALUE;
+		base = fdt_handoff_cells(reg, na);
+		bytes = fdt_handoff_cells(reg + na, ns);
+		if (!bytes || base + bytes < base)
+			return -FDT_ERR_BADVALUE;
+		for (int n = 0; n < work->nr_reserved; n++)
+			if (work->reserved[n].start == base &&
+			    work->reserved[n].end == base + bytes)
+				reserved = true;
+		for (int n = 0; !reserved && n < fdt_num_mem_rsv(stock); n++) {
+			u64 start, length;
+
+			ret = fdt_get_mem_rsv(stock, n, &start, &length);
+			if (ret)
+				return ret;
+			if (start == base && length == bytes) {
+				reserved = true;
+				break;
+			}
+		}
+		if (!reserved) {
+			ret = fdt_setprop_string(output, target, "status", "disabled");
+			if (ret)
+				return ret;
+		}
+	}
+	return 0;
+}
+
+/*
  * Fills /chosen of OUTPUT and carries the board addresses over, as the
  * description HANDOFF in the built-in tree MAINLINE says.
  */
@@ -551,6 +648,30 @@ static int __init fdt_handoff_write_chosen(void *output, const void *stock,
 				      initrd_end);
 		if (ret)
 			return ret;
+	}
+	if (fdt_getprop(mainline, handoff, "mediatek,keep-devinfo", NULL)) {
+		int len, src = fdt_path_offset(stock, "/chosen");
+		const u8 *tag = fdt_getprop(stock, src, "atag,devinfo", &len);
+
+		/* A little-endian word count precedes the firmware fuse image. */
+		if (tag && len > 4 && !(len % 4) &&
+		    (tag[0] | tag[1] << 8 | (u32)tag[2] << 16 |
+		     (u32)tag[3] << 24) == (u32)(len / 4 - 1)) {
+			ret = fdt_setprop(output, chosen, "atag,devinfo", tag, len);
+			if (ret)
+				return ret;
+		}
+	}
+	if (fdt_getprop(mainline, handoff, "mediatek,keep-boot-tag", NULL)) {
+		int len, src = fdt_path_offset(stock, "/chosen");
+		const void *tag = fdt_getprop(stock, src, "atag,boot", &len);
+
+		/* LK passes four little-endian words, not device tree cells. */
+		if (tag && len == 16) {
+			ret = fdt_setprop(output, chosen, "atag,boot", tag, len);
+			if (ret)
+				return ret;
+		}
 	}
 	ret = fdt_setprop_empty(output, chosen, "linux,fdt-handoff");
 	if (ret)
@@ -647,6 +768,9 @@ static int __init fdt_handoff_prepare(const void *stock, const char *builtin,
 	if (ret)
 		return ret;
 	ret = fdt_handoff_write_memory(output, stock, work);
+	if (ret)
+		return ret;
+	ret = fdt_handoff_filter_devices(output, builtin, handoff, stock, work);
 	if (ret)
 		return ret;
 	ret = fdt_handoff_write_chosen(output, stock, builtin, handoff,

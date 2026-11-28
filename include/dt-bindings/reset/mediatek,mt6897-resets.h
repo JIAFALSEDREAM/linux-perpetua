@@ -1,0 +1,17 @@
+/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
+/*
+ * Copyright (c) 2026 buntOS contributors
+ */
+
+#ifndef _DT_BINDINGS_RESET_CONTROLLER_MT6897
+#define _DT_BINDINGS_RESET_CONTROLLER_MT6897
+
+/* UFSCFG_AO resets */
+#define MT6897_UFSAO_RST_UFS_MPHY		0
+
+/* UFSCFG_PDN resets */
+#define MT6897_UFSPDN_RST_UFS_UNIPRO		0
+#define MT6897_UFSPDN_RST_UFS_CRYPTO		1
+#define MT6897_UFSPDN_RST_UFSHCI		2
+
+#endif  /* _DT_BINDINGS_RESET_CONTROLLER_MT6897 */

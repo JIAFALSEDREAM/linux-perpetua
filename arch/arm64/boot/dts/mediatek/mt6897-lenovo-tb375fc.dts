@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+
+/dts-v1/;
+
+#include <dt-bindings/clock/mediatek,mt6897-clock.h>
+#include <dt-bindings/iio/adc/mediatek,mt6363-auxadc.h>
+#include <dt-bindings/input/gpio-keys.h>
+#include <dt-bindings/usb/pd.h>
+#include "mt6897-lenovo-tab-pro.dtsi"
+
+/ {
+	model = "Lenovo Xiaoxin Pad Pro 12.7 (2025)";
+	compatible = "lenovo,tb375fc", "mediatek,mt6897";
+
+	battery: battery {
+		compatible = "simple-battery";
+		constant-charge-voltage-max-microvolt = <4340000>;
+		constant-charge-current-max-microamp = <3000000>;
+		charge-term-current-microamp = <150000>;
+		over-voltage-threshold-microvolt = <4410000>;
+		operating-range-celsius = <0 50>;
+	};
+
+	/*
+	 * The NTC at the USB connector, on VIN4 of the MT6363 with its 100 kOhm
+	 * pull-up (stock usb_board_ntc on vin4-100k). The resistances are the
+	 * ones of the stock table. The AUXADC driver hands out the reading times
+	 * its full scale, so a value here is 32768 * R / (R + 100000) * 1840.
+	 * Steps of one degree also keep the interpolation in the driver in range.
+	 */
+	usb_conn_ntc: thermal-sensor-usb-conn {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		#io-channel-cells = <0>;
+		io-channels = <&usb_conn_adc MT6363_AUXADC_VIN4>;
+		io-channel-names = "sensor-channel";
+		temperature-lookup-table = <
+			(-40000) 58951760
+			(-39000) 58854240
+			(-38000) 58751200
+			(-37000) 58640800
+			(-36000) 58524880
+			(-35000) 58401600
+			(-34000) 58270960
+			(-33000) 58132960
+			(-32000) 57985760
+			(-31000) 57831200
+			(-30000) 57667440
+			(-29000) 57494480
+			(-28000) 57312320
+			(-27000) 57120960
+			(-26000) 56920400
+			(-25000) 56706960
+			(-24000) 56484320
+			(-23000) 56248800
+			(-22000) 56002240
+			(-21000) 55742800
+			(-20000) 55472320
+			(-19000) 55188960
+			(-18000) 54892720
+			(-17000) 54583600
+			(-16000) 54259760
+			(-15000) 53923040
+			(-14000) 53571600
+			(-13000) 53205440
+			(-12000) 52826400
+			(-11000) 52430800
+			(-10000) 52022320
+			(-9000) 51595440
+			(-8000) 51155680
+			(-7000) 50701200
+			(-6000) 50230160
+			(-5000) 49744400
+			(-4000) 49245760
+			(-3000) 48730560
+			(-2000) 48200640
+			(-1000) 47657840
+			0 47098480
+			1000 46526240
+			2000 45941120
+			3000 45341280
+			4000 44730400
+			5000 44106640
+			6000 43470000
+			7000 42824160
+			8000 42167280
+			9000 41501200
+			10000 40824080
+			11000 40139600
+			12000 39449600
+			13000 38750400
+			14000 38045680
+			15000 37337280
+			16000 36621520
+			17000 35905760
+			18000 35184480
+			19000 34463200
+			20000 33740080
+			21000 33018800
+			22000 32297520
+			23000 31576240
+			24000 30860480
+			25000 30146560
+			26000 29436320
+			27000 28729760
+			28000 28030560
+			29000 27336880
+			30000 26650560
+			31000 25971600
+			32000 25300000
+			33000 24637600
+			34000 23984400
+			35000 23340400
+			36000 22705600
+			37000 22083680
+			38000 21470960
+			39000 20867440
+			40000 20276800
+			41000 19699040
+			42000 19132320
+			43000 18576640
+			44000 18033840
+			45000 17502080
+			46000 16981360
+			47000 16475360
+			48000 15980400
+			49000 15496480
+			50000 15025440
+			51000 14567280
+			52000 14120160
+			53000 13685920
+			54000 13262720
+			55000 12850560
+			56000 12451280
+			57000 12063040
+			58000 11685840
+			59000 11317840
+			60000 10962720
+			61000 10616800
+			62000 10281920
+			63000 9956240
+			64000 9641600
+			65000 9336160
+			66000 9039920
+			67000 8752880
+			68000 8476880
+			69000 8206400
+			70000 7946960
+			71000 7694880
+			72000 7450160
+			73000 7212800
+			74000 6984640
+			75000 6762000
+			76000 6548560
+			77000 6340640
+			78000 6141920
+			79000 5946880
+			80000 5761040
+			81000 5578880
+			82000 5404080
+			83000 5234800
+			84000 5071040
+			85000 4912800
+			86000 4760080
+			87000 4611040
+			88000 4467520
+			89000 4329520
+			90000 4195200
+			91000 4066400
+			92000 3941280
+			93000 3821680
+			94000 3703920
+			95000 3591680
+			96000 3483120
+			97000 3376400
+			98000 3273360
+			99000 3175840
+			100000 3080160
+			101000 2986320
+			102000 2898000
+			103000 2811520
+			104000 2728720
+			105000 2647760
+			106000 2568640
+			107000 2493200
+			108000 2419600
+			109000 2349680
+			110000 2281600
+			111000 2215360
+			112000 2150960
+			113000 2088400
+			114000 2029520
+			115000 1970640
+			116000 1913600
+			117000 1860240
+			118000 1808720
+			119000 1757200
+			120000 1707520
+			121000 1659680
+			122000 1613680
+			123000 1567680
+			124000 1525360
+			125000 1483040
+		>;
+	};
+
+	thermal-zones {
+		usb-conn-thermal {
+			polling-delay = <0>;
+			polling-delay-passive = <0>;
+			thermal-sensors = <&usb_conn_ntc>;
+		};
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&lid_pins>;
+
+		switch-lid {
+			label = "Lid";
+			gpios = <&pio 1 GPIO_ACTIVE_LOW>;
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_LID>;
+			debounce-interval = <100>;
+			wakeup-source;
+			wakeup-event-action = <EV_ACT_DEASSERTED>;
+		};
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		bootargs = "console=tty0 fbcon=font:TER16x32 panic=10 arm64.nomte clk_ignore_unused pd_ignore_unused";
+
+		fdt-handoff {
+			stock-compatible = "mediatek,MT6897";
+			stock-model = "MT8792";
+			mediatek,keep-boot-tag;
+			mediatek,keep-devinfo;
+			require-firmware-reservation = <&consys>, <&wifi>;
+			stock-bootargs = "lenovoraw_backup_size=0";
+			stock-string = "/product_region", "region", "PRC";
+		};
+
+		/* The bootloader's splash buffer; the panel runs in video mode. */
+		framebuffer0: framebuffer@fbed4000 {
+			compatible = "simple-framebuffer";
+			reg = <0 0xfbed4000 0 (2944 * 1840 * 4)>;
+			width = <2944>;
+			height = <1840>;
+			stride = <(2944 * 4)>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	reserved-memory {
+		/* First GPUEB subregion (MEM_ID_GPUFREQ) in the stock memory table. */
+		gpueb_shared_memory: memory@7bc00000 {
+			reg = <0 0x7bc00000 0 0x4000>;
+			no-map;
+		};
+
+		framebuffer@fbed4000 {
+			reg = <0 0xfbed4000 0 0x3e90000>;
+			no-map;
+		};
+	};
+};
+
+&pextp_mac0 {
+	status = "okay";
+};
+
+&panel {
+	compatible = "lenovo,tb375fc-tianma-nt36532", "novatek,nt36532";
+};
+
+&pio {
+	lid_pins: lid-pins {
+		pins {
+			pinmux = <MTK_PIN_NO(1)>;
+			input-enable;
+		};
+	};
+};
+
+&keypad {
+	linux,keymap = <MATRIX_KEY(0, 0, KEY_VOLUMEDOWN)>;
+};
+
+&mt6363_home_key {
+	linux,keycodes = <KEY_VOLUMEUP>;
+};
+
+&mt6368_regulators {
+	mt6368_vusb: vusb {
+		regulator-name = "mt6368_vusb";
+		regulator-enable-ramp-delay = <680>;
+		regulator-always-on;
+	};
+};
+
+&ssusb {
+	vusb33-supply = <&mt6368_vusb>;
+};
+
+&wifi {
+	/* Copied from this device's nvdata partition. */
+	firmware-name = "mediatek/tb375fc-wifi-nvram.bin";
+};
+
+&mt6363 {
+	usb_conn_adc: adc@1000 {
+		compatible = "mediatek,mt6363-auxadc";
+		reg = <0x1000>;
+		#io-channel-cells = <1>;
+	};
+};
+
+&spmi {
+	mt6685: pmic@9 {
+		compatible = "mediatek,mt6685";
+		reg = <0x9 SPMI_USID>;
+		interrupts = <0x9 0 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-controller;
+		#interrupt-cells = <3>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		rtc@580 {
+			compatible = "mediatek,mt6685-rtc";
+			reg = <0x580>;
+			interrupts = <0x9 0 IRQ_TYPE_LEVEL_HIGH>;
+		};
+	};
+};
+
+&i2c5 {
+	pmic@34 {
+		compatible = "mediatek,mt6375";
+		reg = <0x34>;
+		interrupt-parent = <&pio>;
+		interrupts = <7 IRQ_TYPE_LEVEL_LOW>;
+
+		charger {
+			compatible = "mediatek,mt6375-charger";
+			monitored-battery = <&battery>;
+			mediatek,fuel-gauge = <&battery_gauge>;
+			mediatek,usb-port = <&mt6375_tcpc>;
+			io-channels = <&usb_conn_ntc>;
+			io-channel-names = "connector";
+		};
+
+		mt6375_tcpc: tcpc {
+			compatible = "mediatek,mt6375-tcpc";
+			mediatek,vbus-input-protection = <&charge_pump>;
+
+			connector {
+				compatible = "usb-c-connector";
+				label = "USB-C";
+				data-role = "device";
+				power-role = "sink";
+				sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)
+					     PDO_FIXED(9000, 2000, 0)>;
+				op-sink-microwatt = <2500000>;
+			};
+		};
+	};
+};
+
+&{/soc} {
+	i2c@11b72000 {
+		compatible = "mediatek,mt6897-i2c", "mediatek,mt8188-i2c";
+		reg = <0 0x11b72000 0 0x1000>, <0 0x11300980 0 0x80>;
+		interrupts = <GIC_SPI 196 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&imp_iic_wrap_en CLK_IMPEN_I2C10>,
+			 <&peri_faxi_ck>;
+		clock-names = "main", "dma";
+		clock-div = <1>;
+		clock-frequency = <400000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		charge_pump: charger@65 {
+			compatible = "unisemi,upm6720";
+			reg = <0x65>;
+			unisemi,vac-ovp-microvolt = <12000000>;
+			unisemi,vbus-ovp-microvolt = <11000000>;
+		};
+	};
+
+	imp_iic_wrap_en: clock-controller@11b74000 {
+		compatible = "mediatek,mt6897-imp-iic-wrap-en", "syscon";
+		reg = <0 0x11b74000 0 0x1000>;
+		#clock-cells = <1>;
+	};
+};
+
+&bluetooth {
+	status = "okay";
+};
+
+&cpu0 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&cpu_off_l &cluster_off_l>;
+};
+
+&cpu1 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&cpu_off_l &cluster_off_l>;
+};
+
+&cpu2 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&cpu_off_l &cluster_off_l>;
+};
+
+&cpu3 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&cpu_off_l &cluster_off_l>;
+};
+
+&cpu4 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&cpu_off_m &cluster_off_m>;
+};
+
+&cpu5 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&cpu_off_m &cluster_off_m>;
+};
+
+&cpu6 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&cpu_off_m &cluster_off_m>;
+};
+
+&cpu7 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&cpu_off_b &cluster_off_b>;
+};
+
+&mcupm {
+	status = "okay";
+};
+
+&systimer {
+	status = "okay";
+};
+
+&efuse {
+	status = "okay";
+};
+
+&lvts_mcu {
+	status = "okay";
+};
+
+#include "mt6897-lenovo-tb375fc-thermal.dtsi"
+#include "mt6897-lenovo-tb375fc-audio.dtsi"

@@ -37,8 +37,23 @@ properties:
   dvdd-supply: true
 
   firmware-name:
+    minItems: 1
+    maxItems: 2
+    description:
+      Name of the *_acf.bin file used for amplifier initialization. With
+      awinic,speaker-id-gpios, the name that the GPIO's value selects.
+
+  awinic,speaker-id-gpios:
     maxItems: 1
-    description: Name of the *_acf.bin file used for amplifier initialization
+    description:
+      A strap that tells which speakers the board has, shared by its amplifiers.
+
+  awinic,calibration-required:
+    type: boolean
+    description:
+      The amplifier stays at -30 dB or lower until its "Calib" control has the
+      resistance measured on this speaker, which the protection in its DSP
+      relies on.
 
   awinic,audio-channel:
     description:
@@ -61,6 +76,19 @@ required:
 
 allOf:
   - $ref: dai-common.yaml#
+  - if:
+      required:
+        - awinic,speaker-id-gpios
+    then:
+      properties:
+        firmware-name:
+          minItems: 2
+      required:
+        - firmware-name
+    else:
+      properties:
+        firmware-name:
+          maxItems: 1
   - if:
       properties:
         compatible:

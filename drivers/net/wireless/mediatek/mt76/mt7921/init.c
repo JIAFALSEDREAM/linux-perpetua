@@ -68,8 +68,9 @@ int mt7921_mac_init(struct mt792x_dev *dev)
 	mt76_rmw_field(dev, MT_MDP_DCR1, MT_MDP_DCR1_MAX_RX_LEN, 1536);
 	/* enable hardware de-agg */
 	mt76_set(dev, MT_MDP_DCR0, MT_MDP_DCR0_DAMSDU_EN);
-	/* enable hardware rx header translation */
-	mt76_set(dev, MT_MDP_DCR0, MT_MDP_DCR0_RX_HDR_TRANS_EN);
+	/* Legacy firmware cannot enable decapsulation per authorized station. */
+	mt76_rmw(dev, MT_MDP_DCR0, MT_MDP_DCR0_RX_HDR_TRANS_EN,
+		 dev->fw_legacy_cmd ? 0 : MT_MDP_DCR0_RX_HDR_TRANS_EN);
 
 	for (i = 0; i < MT792x_WTBL_SIZE; i++)
 		mt7921_mac_wtbl_update(dev, i,
@@ -77,7 +78,7 @@ int mt7921_mac_init(struct mt792x_dev *dev)
 	for (i = 0; i < 2; i++)
 		mt792x_mac_init_band(dev, i);
 
-	if (dev->mt76.dev->of_node) /* EXPERIMENT */
+	if (dev->fw_legacy_cmd)
 		return 0;
 	return mt76_connac_mcu_set_rts_thresh(&dev->mt76, 0x92b, 0);
 }
@@ -210,7 +211,7 @@ int mt7921_register_device(struct mt792x_dev *dev)
 	dev->pm.stats.last_doze_event = jiffies;
 
 	if (!mt76_is_usb(&dev->mt76) &&
-	    !dev->mt76.dev->of_node && /* EXPERIMENT */
+	    !dev->fw_legacy_cmd &&
 	    !is_mt7902(&dev->mt76)) {
 		dev->pm.enable_user = true;
 		dev->pm.enable = true;
@@ -231,6 +232,19 @@ int mt7921_register_device(struct mt792x_dev *dev)
 	if (ret)
 		return ret;
 
+	if (dev->fw_legacy_cmd) {
+		/*
+		 * The legacy station ABI has no per-peer framing offloads or
+		 * beacon watchdog. Let mac80211 handle framing and link loss.
+		 */
+		hw->wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);
+		hw->wiphy->iface_combinations = NULL;
+		hw->wiphy->n_iface_combinations = 0;
+		hw->wiphy->max_sched_scan_reqs = 0;
+		__clear_bit(IEEE80211_HW_SUPPORTS_RX_DECAP_OFFLOAD, hw->flags);
+		__clear_bit(IEEE80211_HW_SUPPORTS_TX_ENCAP_OFFLOAD, hw->flags);
+		__clear_bit(IEEE80211_HW_CONNECTION_MONITOR, hw->flags);
+	}
 	hw->wiphy->reg_notifier = mt7921_regd_notifier;
 	dev->mphy.sband_2g.sband.ht_cap.cap |=
 			IEEE80211_HT_CAP_LDPC_CODING |

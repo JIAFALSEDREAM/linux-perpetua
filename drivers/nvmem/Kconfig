@@ -317,6 +317,18 @@ config NVMEM_MICROCHIP_OTPC
 	  This driver enable the OTP controller available on Microchip SAMA7G5
 	  SoCs. It controls the access to the OTP memory connected to it.
 
+config NVMEM_MTK_DEVINFO
+	tristate "MediaTek device information from the boot firmware"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on OF
+	help
+	  This is a driver to read the fuses that the boot firmware of some
+	  MediaTek SoCs, such as the MT6897, passes to the kernel in the device
+	  tree. They hold sensor calibration and similar data.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called nvmem_mtk-devinfo.
+
 config NVMEM_MTK_EFUSE
 	tristate "Mediatek SoCs EFUSE support"
 	depends on ARCH_MEDIATEK || COMPILE_TEST

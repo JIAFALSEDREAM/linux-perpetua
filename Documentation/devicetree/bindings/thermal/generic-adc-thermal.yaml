@@ -24,6 +24,10 @@ properties:
   '#thermal-sensor-cells':
     const: 0
 
+  '#io-channel-cells':
+    description: The processed thermistor temperature IIO channel
+    const: 0
+
   io-channels:
     maxItems: 1
 

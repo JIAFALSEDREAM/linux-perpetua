@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2023 MediaTek Inc.
+ * Author: Benjamin Chao <benjamin.chao@mediatek.com>
+ *
+ * Copyright (c) 2026 buntOS contributors
+ */
+#include <dt-bindings/clock/mediatek,mt6897-clock.h>
+
+#include <linux/clk-provider.h>
+#include <linux/module.h>
+#include <linux/of_device.h>
+#include <linux/platform_device.h>
+
+#include "clk-gate.h"
+#include "clk-mtk.h"
+
+static const struct mtk_gate_regs imp_cg_regs = {
+	.set_ofs = 0xe08,
+	.clr_ofs = 0xe04,
+	.sta_ofs = 0xe00,
+};
+
+#define GATE_IMP(_id, _name, _shift) {			\
+		.id = _id,				\
+		.name = _name,				\
+		.parent_name = "i2c",			\
+		.regs = &imp_cg_regs,			\
+		.shift = _shift,			\
+		.flags = CLK_OPS_PARENT_ENABLE,		\
+		.ops = &mtk_clk_gate_ops_setclr,	\
+	}
+
+static const struct mtk_gate impc_clks[] = {
+	GATE_IMP(CLK_IMPC_I2C6, "impc_i2c6", 0),
+};
+
+static const struct mtk_clk_desc impc_mcd = {
+	.clks = impc_clks,
+	.num_clks = ARRAY_SIZE(impc_clks),
+};
+
+static const struct mtk_gate impen_clks[] = {
+	GATE_IMP(CLK_IMPEN_I2C2, "impen_i2c2", 0),
+	GATE_IMP(CLK_IMPEN_I2C4, "impen_i2c4", 1),
+	GATE_IMP(CLK_IMPEN_I2C10, "impen_i2c10", 2),
+	GATE_IMP(CLK_IMPEN_I2C11, "impen_i2c11", 3),
+};
+
+static const struct mtk_clk_desc impen_mcd = {
+	.clks = impen_clks,
+	.num_clks = ARRAY_SIZE(impen_clks),
+};
+
+static const struct mtk_gate impes_clks[] = {
+	GATE_IMP(CLK_IMPES_I2C8, "impes_i2c8", 0),
+	GATE_IMP(CLK_IMPES_I2C9, "impes_i2c9", 1),
+	GATE_IMP(CLK_IMPES_I2C12, "impes_i2c12", 2),
+	GATE_IMP(CLK_IMPES_I2C13, "impes_i2c13", 3),
+};
+
+static const struct mtk_clk_desc impes_mcd = {
+	.clks = impes_clks,
+	.num_clks = ARRAY_SIZE(impes_clks),
+};
+
+static const struct mtk_gate impn_clks[] = {
+	GATE_IMP(CLK_IMPN_I2C3, "impn_i2c3", 0),
+	GATE_IMP(CLK_IMPN_I2C5, "impn_i2c5", 1),
+};
+
+static const struct mtk_clk_desc impn_mcd = {
+	.clks = impn_clks,
+	.num_clks = ARRAY_SIZE(impn_clks),
+};
+
+static const struct mtk_gate imps_clks[] = {
+	GATE_IMP(CLK_IMPS_I2C0, "imps_i2c0", 0),
+	GATE_IMP(CLK_IMPS_I2C1, "imps_i2c1", 1),
+	GATE_IMP(CLK_IMPS_I2C7, "imps_i2c7", 2),
+};
+
+static const struct mtk_clk_desc imps_mcd = {
+	.clks = imps_clks,
+	.num_clks = ARRAY_SIZE(imps_clks),
+};
+
+static const struct of_device_id of_match_clk_mt6897_imp_iic_wrap[] = {
+	{ .compatible = "mediatek,mt6897-imp-iic-wrap-c", .data = &impc_mcd },
+	{ .compatible = "mediatek,mt6897-imp-iic-wrap-en", .data = &impen_mcd },
+	{ .compatible = "mediatek,mt6897-imp-iic-wrap-es", .data = &impes_mcd },
+	{ .compatible = "mediatek,mt6897-imp-iic-wrap-n", .data = &impn_mcd },
+	{ .compatible = "mediatek,mt6897-imp-iic-wrap-s", .data = &imps_mcd },
+	{ /* sentinel */ }
+};
+MODULE_DEVICE_TABLE(of, of_match_clk_mt6897_imp_iic_wrap);
+
+static struct platform_driver clk_mt6897_imp_iic_wrap_drv = {
+	.probe = mtk_clk_simple_probe,
+	.remove = mtk_clk_simple_remove,
+	.driver = {
+		.name = "clk-mt6897-imp_iic_wrap",
+		.of_match_table = of_match_clk_mt6897_imp_iic_wrap,
+	},
+};
+module_platform_driver(clk_mt6897_imp_iic_wrap_drv);
+
+MODULE_DESCRIPTION("MediaTek MT6897 I2C clock gates driver");
+MODULE_LICENSE("GPL");

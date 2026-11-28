@@ -449,7 +449,8 @@ mt76_dma_tx_cleanup(struct mt76_dev *dev, struct mt76_queue *q, bool flush)
 	}
 	spin_unlock_bh(&q->cleanup_lock);
 
-	if (flush) {
+	/* A failed MMIO bus can still release descriptors in host memory. */
+	if (flush && !atomic_read(&dev->bus_hung)) {
 		spin_lock_bh(&q->lock);
 		mt76_dma_sync_idx(dev, q);
 		mt76_dma_kick_queue(dev, q);

@@ -798,6 +798,32 @@ config CHARGER_MT6370
 	  This driver can also be built as a module. If so, the module
 	  will be called "mt6370-charger".
 
+config CHARGER_MT6375
+	tristate "MediaTek MT6375 Charger Driver"
+	depends on MFD_MT6375
+	depends on REGULATOR
+	depends on IIO
+	select LINEAR_RANGES
+	help
+	  Say Y here to enable the MT6375 charger part: the boost that sources
+	  USB VBUS as a regulator and the battery charging controller.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called "mt6375-charger".
+
+config CHARGER_NU2115
+	tristate "Nuvolta NU2115 and Unisemi UPM6720 VBUS input switch"
+	depends on I2C
+	depends on REGULATOR
+	select REGMAP_I2C
+	help
+	  Say Y here to enable the VBUS input FET switch of these charge pumps,
+	  as a regulator. A board's boost needs it closed to reach the USB
+	  connector. The charge pump itself is not used.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called "nu2115_charger".
+
 config CHARGER_QCOM_SMBB
 	tristate "Qualcomm Switch-Mode Battery Charger and Boost"
 	depends on MFD_SPMI_PMIC || COMPILE_TEST

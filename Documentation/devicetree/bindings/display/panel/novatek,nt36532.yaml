@@ -22,6 +22,7 @@ properties:
     items:
       - enum:
           - lenovo,tb373fu-tianma-nt36532
+          - lenovo,tb375fc-tianma-nt36532
       - const: novatek,nt36532
 
   reg:

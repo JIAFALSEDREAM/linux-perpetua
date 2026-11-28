@@ -80,6 +80,7 @@ struct scpsys {
 	struct regmap *base;
 	const struct scpsys_soc_data *soc_data;
 	u8 bus_prot_index[BUS_PROT_BLOCK_COUNT];
+	unsigned long missing_bus_prot_blocks;
 	struct regmap **bus_prot;
 	struct genpd_onecell_data pd_data;
 	struct generic_pm_domain *domains[];
@@ -873,6 +874,17 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 		domain_data = &scpsys->soc_data->domains_data[id];
 		hwv_domain_data = NULL;
 
+		for (i = 0; i < ARRAY_SIZE(domain_data->bp_cfg); i++) {
+			const struct scpsys_bus_prot_data *bp = &domain_data->bp_cfg[i];
+
+			if (!bp->bus_prot_set_clr_mask)
+				break;
+			if (scpsys->missing_bus_prot_blocks &
+			    (BIT(bp->bus_prot_block) | BIT(bp->bus_prot_sta_block)))
+				return dev_err_ptr_probe(scpsys->dev, -EINVAL,
+							 "%pOF: missing bus protection controller\n", node);
+		}
+
 		if (domain_data->sta_mask == 0) {
 			dev_err(scpsys->dev, "%pOF: undefined domain id %d\n", node, id);
 			return ERR_PTR(-EINVAL);
@@ -1244,7 +1256,8 @@ static int scpsys_get_bus_protection(struct device *dev, struct scpsys *scpsys)
 	int i, num_handles;
 
 	num_handles = of_count_phandle_with_args(np, "access-controllers", NULL);
-	if (num_handles < 0 || num_handles != soc->num_bus_prot_blocks)
+	if (num_handles < soc->num_bus_prot_blocks - soc->num_optional_bus_prot_blocks ||
+	    num_handles > soc->num_bus_prot_blocks)
 		return dev_err_probe(dev, -EINVAL,
 				     "Cannot get access controllers: expected %u, got %d\n",
 				     soc->num_bus_prot_blocks, num_handles);
@@ -1254,7 +1267,11 @@ static int scpsys_get_bus_protection(struct device *dev, struct scpsys *scpsys)
 	if (!scpsys->bus_prot)
 		return -ENOMEM;
 
-	for (i = 0; i < soc->num_bus_prot_blocks; i++) {
+	/* Older device trees may describe only domains served by the first blocks. */
+	for (i = num_handles; i < soc->num_bus_prot_blocks; i++)
+		scpsys->missing_bus_prot_blocks |= BIT(soc->bus_prot_blocks[i]);
+
+	for (i = 0; i < num_handles; i++) {
 		enum scpsys_bus_prot_block bp_type;
 		struct device_node *node;
 

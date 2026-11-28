@@ -53,6 +53,40 @@ properties:
       The /chosen/bootargs of the bootloader's tree have one of these as a
       word, separated by spaces or newlines.
 
+  stock-string:
+    $ref: /schemas/types.yaml#/definitions/string-array
+    description:
+      Require an exact single-string property in the bootloader tree as an
+      additional identity when models share their compatible and boot arguments.
+    items:
+      - description: Absolute path to the node in the bootloader tree
+        pattern: '^/'
+      - description: Property name
+      - description: Expected string value
+
+  mediatek,keep-devinfo:
+    type: boolean
+    description:
+      Preserve the bootloader's counted atag,devinfo fuse image in /chosen
+      for the MediaTek read-only NVMEM provider and calibrated thermal sensors.
+
+  mediatek,keep-boot-tag:
+    type: boolean
+    description:
+      Preserve the 16-byte atag,boot property from the bootloader's /chosen.
+      MediaTek LK records the boot mode and boot type here. The record uses
+      native little-endian words and is copied verbatim when present.
+
+  require-firmware-reservation:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    items:
+      maxItems: 1
+    description:
+      Devices initialized by firmware whose availability depends on a specific
+      memory allocation. Each device must reference one fixed reserved-memory
+      region via memory-region. Disable it when the bootloader did not supply
+      a reservation with the same address and size.
+
   keep-initrd:
     type: boolean
     description:
