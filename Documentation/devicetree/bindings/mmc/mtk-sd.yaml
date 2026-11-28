@@ -18,6 +18,7 @@ properties:
           - mediatek,mt2712-mmc
           - mediatek,mt6779-mmc
           - mediatek,mt6795-mmc
+          - mediatek,mt6897-mmc
           - mediatek,mt7620-mmc
           - mediatek,mt7622-mmc
           - mediatek,mt7986-mmc
@@ -45,7 +46,7 @@ properties:
     minItems: 1
     items:
       - description: base register (required).
-      - description: top base register (required for MT8183).
+      - description: top base register.
 
   clocks:
     description:
@@ -238,6 +239,7 @@ allOf:
         compatible:
           contains:
             enum:
+              - mediatek,mt6897-mmc
               - mediatek,mt7986-mmc
               - mediatek,mt7988-mmc
               - mediatek,mt8183-mmc
@@ -320,6 +322,25 @@ allOf:
             - const: hclk
             - const: source_cg
             - const: crypto
+
+  - if:
+      properties:
+        compatible:
+          const: mediatek,mt6897-mmc
+    then:
+      properties:
+        clocks:
+          items:
+            - description: source clock
+            - description: AXI clock gate
+            - description: HCLK for the host
+            - description: independent source clock gate
+        clock-names:
+          items:
+            - const: source
+            - const: axi_cg
+            - const: hclk
+            - const: source_cg
 
   - if:
       properties:

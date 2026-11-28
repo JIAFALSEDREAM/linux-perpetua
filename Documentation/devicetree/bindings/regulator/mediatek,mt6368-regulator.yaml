@@ -12,11 +12,21 @@ maintainers:
 description:
   The MT6368 SPMI PMIC has LDO regulators for the connectivity, audio, card,
   touch and fingerprint rails of MT6897 boards. Each LDO is a child node named
-  after it.
+  after it. VMCH can be gated by a dedicated active-low EINT input.
 
 properties:
   compatible:
     const: mediatek,mt6368-regulator
+
+  vmch-eint-low:
+    description: VMCH with its active-low external enable input.
+    $ref: regulator.yaml#
+    unevaluatedProperties: false
+
+not:
+  required:
+    - vmch
+    - vmch-eint-low
 
 patternProperties:
   "^v(usb|aux18|rf13-aif|rf18-aif|ant18|ibr|io28|fp|tp|mch|mc|aud18|cn33-[12]|efuse|sim2)$":
