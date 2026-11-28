@@ -60,6 +60,7 @@ runtime	v3.23/community	xcb-util-wm	0.4.2-r0	49d825006bbecca92c5ce6f2d7156397d95
 runtime	v3.23/community	xcb-util-renderutil	0.3.10-r0	7e69687e1d075297ad7044254e0a5802f79c0f61a19c224666029278cfcdd291
 runtime	v3.23/community	wlroots	0.19.2-r0	a39c6d58ef0801a53cb9047abe9f19a63086214706105b329649037d4b80fd27
 runtime	v3.23/community	sway	1.11-r2	4e34fab28190b06dfec0542a1bf5aad3ef02f8be335fb6a2c396c17c1c23c143
+runtime	v3.23/community	swayidle	1.9.0-r0	05bd9e645dc39056f1796a63d51acf615fa120b4c978cdc72101c217e8fefb5f
 runtime	v3.23/main	wayland-libs-egl	1.24.0-r0	4f2ae7b94f0b6c95dae885c0c24ac59eea5fd2b7a4680cec43dd8366c86564d2
 runtime	v3.23/community	wlr-randr	0.5.0-r1	857d29eb8ab9fef97d688175c68a5403a1af96b457bacf496fb55e2d37721fc0
 dev	v3.23/main	libdrm-dev	2.4.131-r0	8a0d96b5bff7a790cb16158657e3b6ff7da3b461a45477128ca52a446e793134
