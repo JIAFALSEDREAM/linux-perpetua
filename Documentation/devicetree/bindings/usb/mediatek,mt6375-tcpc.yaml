@@ -22,7 +22,9 @@ properties:
     $ref: /schemas/types.yaml#/definitions/phandle
     description:
       VBUS input protection device whose configured overvoltage ceiling is
-      read before using the fixed sink PDOs of the connector.
+      read before using the fixed and PPS sink PDOs of the connector. When a
+      PPS sink PDO is present, it bounds the contracts requested by the board's
+      charger driver.
 
   vbus-supply:
     description:

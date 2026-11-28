@@ -35,6 +35,14 @@ properties:
     description: VBUS overvoltage threshold on the UPM6720.
     const: 11000000
 
+  unisemi,usb-port:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: USB Type-C port controller supplying PPS for direct charging.
+
+  unisemi,fuel-gauge:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Fuel gauge for the battery charged by the UPM6720.
+
   usb-otg-switch-regulator:
     type: object
     $ref: /schemas/regulator/regulator.yaml#
@@ -46,10 +54,18 @@ required:
   - reg
 
 dependencies:
+  unisemi,usb-port: ['unisemi,fuel-gauge', 'unisemi,vac-ovp-microvolt']
+  unisemi,fuel-gauge: ['unisemi,usb-port']
   unisemi,vac-ovp-microvolt: ['unisemi,vbus-ovp-microvolt']
   unisemi,vbus-ovp-microvolt: ['unisemi,vac-ovp-microvolt']
 
 allOf:
+  - if:
+      required:
+        - unisemi,usb-port
+    then:
+      properties:
+        usb-otg-switch-regulator: false
   - if:
       properties:
         compatible:
@@ -58,6 +74,8 @@ allOf:
       properties:
         unisemi,vac-ovp-microvolt: false
         unisemi,vbus-ovp-microvolt: false
+        unisemi,usb-port: false
+        unisemi,fuel-gauge: false
 
 additionalProperties: false
 

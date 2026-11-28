@@ -17,6 +17,12 @@ description:
 
 allOf:
   - $ref: power-supply.yaml#
+  - if:
+      required:
+        - mediatek,charge-pump
+    then:
+      properties:
+        usb-otg-vbus-regulator: false
 
 properties:
   compatible:
@@ -42,6 +48,10 @@ properties:
   io-channels:
     maxItems: 1
     description: Processed USB connector temperature in millicelsius
+
+  mediatek,charge-pump:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Charge pump supervised by this charger for direct PPS charging.
 
   io-channel-names:
     const: connector
@@ -69,6 +79,11 @@ required:
   - compatible
 
 dependencies:
+  mediatek,charge-pump:
+    - mediatek,usb-port
+    - mediatek,fuel-gauge
+    - monitored-battery
+    - io-channels
   io-channels: [io-channel-names]
   io-channel-names: [io-channels]
 
