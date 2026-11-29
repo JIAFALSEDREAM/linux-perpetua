@@ -7,6 +7,12 @@ runtime=$run/session
 export XDG_RUNTIME_DIR="$runtime"
 export LIBSEAT_BACKEND=seatd WLR_RENDERER=gles2
 
+# wlroots uses POSIX shared memory for Wayland keyboard keymaps.
+if ! mountpoint -q /dev/shm; then
+    mkdir -p /dev/shm
+    mount -t tmpfs -o nosuid,nodev,mode=1777 shm /dev/shm
+fi
+
 # The KMS device has the internal DSI connector. Panthor supplies rendering.
 for retry in $(seq 1 30); do
     for connector in /sys/class/drm/card*-DSI-*; do
