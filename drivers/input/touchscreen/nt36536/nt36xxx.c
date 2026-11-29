@@ -118,7 +118,7 @@ Description:
 	Novatek touchscreen spi read function.
 
 return:
-	Executive outcomes. 2---succeed. -5---I/O error
+	Executive outcomes. 0---succeed. -5---I/O error
 *******************************************************/
 int32_t CTP_SPI_READ(struct spi_device *client, uint8_t *buf, uint16_t len)
 {
@@ -152,7 +152,7 @@ Description:
 	Novatek touchscreen spi write function.
 
 return:
-	Executive outcomes. 1---succeed. -5---I/O error
+	Executive outcomes. 0---succeed. -5---I/O error
 *******************************************************/
 int32_t CTP_SPI_WRITE(struct spi_device *client, uint8_t *buf, uint16_t len)
 {
@@ -316,25 +316,31 @@ void nvt_fw_crc_enable(void)
 static int32_t nvt_cmd_write(const uint8_t *cmd, int len)
 {
 	uint8_t buf[3];
-	int32_t i;
+	uint8_t status = 0xff;
+	int i, ret;
 
-	nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+	ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+	if (ret)
+		return ret;
 
 	for (i = 0; i < 5; i++) {
 		buf[0] = EVENT_MAP_HOST_CMD;
 		memcpy(&buf[1], cmd, len);
-		CTP_SPI_WRITE(ts->client, buf, len + 1);
+		if (CTP_SPI_WRITE(ts->client, buf, len + 1))
+			continue;
 
 		msleep(20);
 
 		buf[0] = EVENT_MAP_HOST_CMD;
 		buf[1] = 0xFF;
-		CTP_SPI_READ(ts->client, buf, 2);
-		if (buf[1] == 0x00)
+		if (CTP_SPI_READ(ts->client, buf, 2))
+			continue;
+		status = buf[1];
+		if (!status)
 			return 0;
 	}
 
-	NVT_ERR("command %*ph not taken, status 0x%02X\n", len, cmd, buf[1]);
+	NVT_ERR("command %*ph not taken, status 0x%02X\n", len, cmd, status);
 	return -EIO;
 }
 
@@ -1025,11 +1031,17 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 		nvt_read_fw_history(ts->mmap->MMAP_HISTORY_EVENT1);
 		release_touch_event();
 		release_pen_event();
-		nvt_update_firmware(ts->fw_name);
+		ret = nvt_update_firmware(ts->fw_name);
 		/* The new firmware starts in touch mode. */
 		nvt_set_pen_type(!ts->gesture);
-		if (ts->gesture && nvt_cmd_store(NVT_CMD_GESTURE))
-			ts->gesture = false;
+		if (ts->gesture && (ret || nvt_cmd_store(NVT_CMD_GESTURE))) {
+			WRITE_ONCE(ts->gesture, false);
+#if defined(CONFIG_DRM_PANEL)
+			/* Follower callbacks can synchronously disable this IRQ. */
+			if (READ_ONCE(ts->follower_ready))
+				schedule_work(&ts->gesture_lost_work);
+#endif
+		}
 		goto XFER_ERROR;
 	}
 #endif /* #if NVT_TOUCH_WDT_RECOVERY */
@@ -1322,6 +1334,28 @@ static void nvt_resume_work(struct work_struct *work)
 	nvt_ts_resume(&ts_core->client->dev);
 }
 
+#if defined(CONFIG_DRM_PANEL)
+static void nvt_gesture_lost_work(struct work_struct *work)
+{
+	struct nvt_ts_data *data = container_of(work, struct nvt_ts_data,
+						gesture_lost_work);
+
+	drm_panel_follower_power_changed(&data->panel_follower);
+}
+
+static void nvt_follower_set_ready(struct nvt_ts_data *data, bool ready)
+{
+	struct drm_panel *panel = data->panel_follower.panel;
+
+	if (!panel)
+		return;
+
+	mutex_lock(&panel->follower_lock);
+	WRITE_ONCE(data->follower_ready, ready);
+	mutex_unlock(&panel->follower_lock);
+}
+#endif
+
 /*******************************************************
 Description:
 	Novatek touchscreen driver probe function.
@@ -1390,8 +1424,11 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 #if defined(CONFIG_DRM_PANEL)
 	/* If the device follows a DRM panel, configure panel follower */
 	if (drm_is_panel_follower(&client->dev)) {
+		INIT_WORK(&ts->gesture_lost_work, nvt_gesture_lost_work);
 		ts->panel_follower.funcs = &nt36xxx_panel_follower_funcs;
-		devm_drm_panel_add_follower(&client->dev, &ts->panel_follower);
+		ret = drm_panel_add_follower(&client->dev, &ts->panel_follower);
+		if (ret)
+			goto err_chipvertrim_failed;
 	}
 #endif
 
@@ -1402,7 +1439,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	// need 10ms delay after POR(power on reset)
 	msleep(10);
 
-	while (!ts->panel_on) {
+	while (!READ_ONCE(ts->panel_on)) {
 		if(retry_count > 5) {
 			ret = -EPROBE_DEFER;
 			NVT_ERR("panel wait failed, ret=%d\n", ret);
@@ -1608,6 +1645,9 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	NVT_LOG("end\n");
 
 	nvt_irq_enable(true);
+#if defined(CONFIG_DRM_PANEL)
+	nvt_follower_set_ready(ts, true);
+#endif
 
 	return 0;
 
@@ -1646,6 +1686,10 @@ err_input_register_device_failed:
 err_input_dev_alloc_failed:
 err_panelwait_failed:
 err_chipvertrim_failed:
+#if defined(CONFIG_DRM_PANEL)
+	if (ts->panel_follower.panel)
+		drm_panel_remove_follower(&ts->panel_follower);
+#endif
 	mutex_destroy(&ts->xbuf_lock);
 	mutex_destroy(&ts->lock);
 err_spi_setup:
@@ -1674,13 +1718,14 @@ Description:
 return:
 	Executive outcomes. 0---succeed.
 *******************************************************/
-static void nvt_ts_remove(struct spi_device *client)
+static void nvt_ts_stop(void)
 {
-	NVT_LOG("Removing driver...\n");
+	if (!ts->event_wq)
+		return;
 
-	bTouchIsAwake = 0;
-
-	mutex_destroy(&ts->pen_switch_lock);
+#if defined(CONFIG_DRM_PANEL)
+	nvt_follower_set_ready(ts, false);
+#endif
 	destroy_workqueue(ts->event_wq);
 	ts->event_wq = NULL;
 
@@ -1693,7 +1738,25 @@ static void nvt_ts_remove(struct spi_device *client)
 #endif
 
 	nvt_irq_enable(false);
+	bTouchIsAwake = 0;
+	WRITE_ONCE(ts->gesture, false);
+#if defined(CONFIG_DRM_PANEL)
+	if (ts->panel_follower.panel) {
+		cancel_work_sync(&ts->gesture_lost_work);
+		drm_panel_remove_follower(&ts->panel_follower);
+		ts->panel_follower.panel = NULL;
+	}
+#endif
+}
+
+static void nvt_ts_remove(struct spi_device *client)
+{
+	NVT_LOG("Removing driver...\n");
+
+	nvt_ts_stop();
 	free_irq(client->irq, ts);
+	device_init_wakeup(&client->dev, false);
+	mutex_destroy(&ts->pen_switch_lock);
 
 	mutex_destroy(&ts->xbuf_lock);
 	mutex_destroy(&ts->lock);
@@ -1734,19 +1797,7 @@ static void nvt_ts_shutdown(struct spi_device *client)
 {
 	NVT_LOG("Shutdown driver...\n");
 
-	nvt_irq_enable(false);
-
-	mutex_destroy(&ts->pen_switch_lock);
-	destroy_workqueue(ts->event_wq);
-	ts->event_wq = NULL;
-
-#if BOOT_UPDATE_FIRMWARE
-	if (nvt_fwu_wq) {
-		cancel_delayed_work_sync(&ts->nvt_fwu_work);
-		destroy_workqueue(nvt_fwu_wq);
-		nvt_fwu_wq = NULL;
-	}
-#endif
+	nvt_ts_stop();
 }
 
 /*******************************************************
@@ -1777,11 +1828,11 @@ static int32_t nvt_ts_suspend(struct device *dev)
 	bTouchIsAwake = 0;
 
 	/*
-	 * The panel stays powered while blanked, and the controller in it with
-	 * it: it waits for a double tap, not for the stylus.
+	 * An acknowledged gesture command lets supporting panels keep the
+	 * controller powered for a double tap while the display is blanked.
 	 */
 	nvt_set_pen_type(false);
-	ts->gesture = !nvt_cmd_store(NVT_CMD_GESTURE);
+	WRITE_ONCE(ts->gesture, !nvt_cmd_store(NVT_CMD_GESTURE));
 	NVT_LOG("gesture mode %s\n", ts->gesture ? "on" : "failed");
 	mutex_unlock(&ts->lock);
 
@@ -1854,7 +1905,7 @@ static int32_t nvt_ts_resume(struct device *dev)
 
 	NVT_LOG("start\n");
 
-	ts->gesture = false;
+	WRITE_ONCE(ts->gesture, false);
 	ts->ic_state = NVT_IC_RESUME_IN;
 
 	// please make sure display reset(RESX) sequence and mipi dsi cmds sent before this
@@ -1890,9 +1941,9 @@ static int panel_prepared(struct drm_panel_follower *follower)
 {
 	struct nvt_ts_data *ts = container_of(follower, struct nvt_ts_data, panel_follower);
 
-	ts->panel_on = true;
+	WRITE_ONCE(ts->panel_on, true);
 
-	if (!ts->event_wq) {
+	if (!ts->follower_ready) {
 		return 0;
 	}
 
@@ -1906,10 +1957,10 @@ static int panel_unpreparing(struct drm_panel_follower *follower)
 {
 	struct nvt_ts_data *ts = container_of(follower, struct nvt_ts_data, panel_follower);
 
-	ts->panel_on = false;
-
-	if (ts->event_wq)
-		flush_workqueue(ts->event_wq);
+	WRITE_ONCE(ts->panel_on, false);
+	if (!ts->follower_ready)
+		return 0;
+	flush_workqueue(ts->event_wq);
 	return nvt_ts_suspend(&ts->client->dev);
 }
 
@@ -1923,10 +1974,19 @@ static int panel_disabling(struct drm_panel_follower *follower)
 	return panel_unpreparing(follower);
 }
 
+static bool nvt_panel_needs_power(struct drm_panel_follower *follower)
+{
+	struct nvt_ts_data *data = container_of(follower, struct nvt_ts_data,
+					       panel_follower);
+
+	return data->follower_ready && READ_ONCE(data->gesture);
+}
+
 static struct drm_panel_follower_funcs nt36xxx_panel_follower_funcs = {
 	.panel_prepared = panel_prepared,
 	.panel_unpreparing = panel_unpreparing,
 	.panel_disabling = panel_disabling,
+	.needs_power = nvt_panel_needs_power,
 };
 #endif
 
@@ -1996,7 +2056,7 @@ static int nvt_pm_suspend(struct device *dev)
 	NVT_LOG("system enters into pm_suspend");
 	ts->dev_pm_suspend = true;
 	reinit_completion(&ts->dev_pm_suspend_completion);
-	ts->irq_wake = ts->gesture && device_may_wakeup(dev) &&
+	ts->irq_wake = READ_ONCE(ts->gesture) && device_may_wakeup(dev) &&
 		       !enable_irq_wake(ts->client->irq);
 	NVT_LOG("system enters into pm_suspend2");
 	return 0;

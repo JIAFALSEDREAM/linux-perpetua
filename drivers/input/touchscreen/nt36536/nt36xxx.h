@@ -125,6 +125,8 @@ struct nvt_ts_data {
 	int8_t phys[32];
 #if defined(CONFIG_DRM_PANEL)
 	struct drm_panel_follower panel_follower;
+	struct work_struct gesture_lost_work;
+	bool follower_ready;
 #endif
 	const char *fw_name;
 	uint8_t fw_ver;
