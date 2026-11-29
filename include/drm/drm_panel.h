@@ -144,6 +144,14 @@ struct drm_panel_funcs {
 	 * Allows panels to create panels-specific debugfs files.
 	 */
 	void (*debugfs_init)(struct drm_panel *panel, struct dentry *root);
+
+	/**
+	 * @follower_power_lost:
+	 *
+	 * Drop power retained after unprepare when no follower needs it.
+	 * Called with follower_lock held. The panel's command bus may be off.
+	 */
+	void (*follower_power_lost)(struct drm_panel *panel);
 };
 
 struct drm_panel_follower_funcs {
@@ -174,6 +182,14 @@ struct drm_panel_follower_funcs {
 	 * Called before the panel and the backlight are disabled.
 	 */
 	int (*panel_disabling)(struct drm_panel_follower *follower);
+
+	/**
+	 * @needs_power:
+	 *
+	 * Whether the follower needs the panel powered after unprepare.
+	 * Called with follower_lock held.
+	 */
+	bool (*needs_power)(struct drm_panel_follower *follower);
 };
 
 struct drm_panel_follower {
@@ -257,6 +273,14 @@ struct drm_panel {
 	 * Lock for followers list.
 	 */
 	struct mutex follower_lock;
+
+	/**
+	 * @registered:
+	 *
+	 * Whether asynchronous follower notifications may call the panel
+	 * driver. Protected by follower_lock.
+	 */
+	bool registered;
 
 	/**
 	 * @prepare_prev_first:
@@ -351,6 +375,8 @@ int drm_panel_add_follower(struct device *follower_dev,
 void drm_panel_remove_follower(struct drm_panel_follower *follower);
 int devm_drm_panel_add_follower(struct device *follower_dev,
 				struct drm_panel_follower *follower);
+bool drm_panel_followers_need_power(struct drm_panel *panel);
+void drm_panel_follower_power_changed(struct drm_panel_follower *follower);
 #else
 static inline bool drm_is_panel_follower(struct device *dev)
 {

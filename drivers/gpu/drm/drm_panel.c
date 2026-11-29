@@ -83,6 +83,10 @@ static void drm_panel_init(struct drm_panel *panel, struct device *dev,
 void drm_panel_add(struct drm_panel *panel)
 {
 	drm_panel_get(panel);
+	mutex_lock(&panel->follower_lock);
+	panel->registered = true;
+	mutex_unlock(&panel->follower_lock);
+
 	mutex_lock(&panel_lock);
 	list_add_tail(&panel->list, &panel_list);
 	mutex_unlock(&panel_lock);
@@ -97,6 +101,10 @@ EXPORT_SYMBOL(drm_panel_add);
  */
 void drm_panel_remove(struct drm_panel *panel)
 {
+	mutex_lock(&panel->follower_lock);
+	panel->registered = false;
+	mutex_unlock(&panel->follower_lock);
+
 	mutex_lock(&panel_lock);
 	list_del_init(&panel->list);
 	mutex_unlock(&panel_lock);
@@ -597,10 +605,16 @@ int drm_panel_add_follower(struct device *follower_dev,
 		return PTR_ERR(panel);
 
 	get_device(panel->dev);
-	follower->panel = panel;
 
 	mutex_lock(&panel->follower_lock);
+	if (!panel->registered) {
+		mutex_unlock(&panel->follower_lock);
+		put_device(panel->dev);
+		drm_panel_put(panel);
+		return -EPROBE_DEFER;
+	}
 
+	follower->panel = panel;
 	list_add_tail(&follower->list, &panel->followers);
 	if (panel->prepared && follower->funcs->panel_prepared) {
 		ret = follower->funcs->panel_prepared(follower);
@@ -620,6 +634,52 @@ int drm_panel_add_follower(struct device *follower_dev,
 	return 0;
 }
 EXPORT_SYMBOL(drm_panel_add_follower);
+
+/**
+ * drm_panel_followers_need_power - check for a follower's power request
+ * @panel: panel to check
+ *
+ * Call with the panel's follower_lock held, for example from unprepare.
+ */
+bool drm_panel_followers_need_power(struct drm_panel *panel)
+{
+	struct drm_panel_follower *follower;
+
+	lockdep_assert_held(&panel->follower_lock);
+
+	list_for_each_entry(follower, &panel->followers, list)
+		if (follower->funcs->needs_power &&
+		    follower->funcs->needs_power(follower))
+			return true;
+
+	return false;
+}
+EXPORT_SYMBOL_GPL(drm_panel_followers_need_power);
+
+static void drm_panel_update_follower_power(struct drm_panel *panel)
+{
+	if (panel->registered && !panel->prepared && panel->funcs &&
+	    panel->funcs->follower_power_lost &&
+	    !drm_panel_followers_need_power(panel))
+		panel->funcs->follower_power_lost(panel);
+}
+
+/**
+ * drm_panel_follower_power_changed - reevaluate retained power after a change
+ * @follower: registered follower, kept registered until this call returns
+ *
+ * Call in sleepable context outside the follower_lock and any locks used
+ * by the follower callbacks. A change can only release retained power.
+ */
+void drm_panel_follower_power_changed(struct drm_panel_follower *follower)
+{
+	struct drm_panel *panel = follower->panel;
+
+	mutex_lock(&panel->follower_lock);
+	drm_panel_update_follower_power(panel);
+	mutex_unlock(&panel->follower_lock);
+}
+EXPORT_SYMBOL_GPL(drm_panel_follower_power_changed);
 
 /**
  * drm_panel_remove_follower() - Reverse drm_panel_add_follower().
@@ -651,6 +711,7 @@ void drm_panel_remove_follower(struct drm_panel_follower *follower)
 				 follower->funcs->panel_unpreparing, ret);
 	}
 	list_del_init(&follower->list);
+	drm_panel_update_follower_power(panel);
 
 	mutex_unlock(&panel->follower_lock);
 
