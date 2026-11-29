@@ -12,6 +12,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
+#include <linux/suspend.h>
 
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
@@ -30,6 +31,14 @@ struct nt36532_desc {
 	const struct nt36532_mode *const *modes;
 	unsigned int num_modes;
 	unsigned long hs_rate;
+	bool touch_power_shared;
+};
+
+enum nt36532_supply {
+	NT36532_VDDI,
+	NT36532_AVDD,
+	NT36532_AVEE,
+	NT36532_NUM_SUPPLIES,
 };
 
 struct nt36532 {
@@ -37,9 +46,9 @@ struct nt36532 {
 	struct drm_connector *connector;
 	struct mipi_dsi_device *dsi;
 	const struct nt36532_desc *desc;
-	struct regulator *vddi;
-	struct regulator *avdd;
-	struct regulator *avee;
+	struct regulator_bulk_data supplies[NT36532_NUM_SUPPLIES];
+	/* References owned by this consumer, including any failed release. */
+	unsigned int enabled_supplies;
 	struct gpio_desc *reset_gpio;
 	struct drm_dsc_config dsc;
 };
@@ -142,24 +151,61 @@ static const struct nt36532_mode *nt36532_current_mode(struct nt36532 *nt)
 	return desc->modes[0];
 }
 
+static int nt36532_power_off(struct nt36532 *nt)
+{
+	int i, ret;
+
+	if (!nt->enabled_supplies)
+		return 0;
+
+	gpiod_set_value_cansleep(nt->reset_gpio, 1);
+	usleep_range(5000, 6000);
+	for (i = NT36532_AVEE; i >= NT36532_VDDI; i--) {
+		if (!(nt->enabled_supplies & BIT(i)))
+			continue;
+		ret = regulator_disable(nt->supplies[i].consumer);
+		if (ret) {
+			dev_err(&nt->dsi->dev, "failed to disable %s: %d\n",
+				nt->supplies[i].supply, ret);
+			return ret;
+		}
+		nt->enabled_supplies &= ~BIT(i);
+		if (i == NT36532_AVEE)
+			usleep_range(2000, 3000);
+	}
+
+	return 0;
+}
+
+static int nt36532_power_on(struct nt36532 *nt)
+{
+	int i, ret;
+
+	for (i = NT36532_VDDI; i < NT36532_NUM_SUPPLIES; i++) {
+		if (nt->enabled_supplies & BIT(i))
+			continue;
+		ret = regulator_enable(nt->supplies[i].consumer);
+		if (ret) {
+			nt36532_power_off(nt);
+			return ret;
+		}
+		nt->enabled_supplies |= BIT(i);
+		if (i != NT36532_AVEE)
+			usleep_range(2000, 3000);
+	}
+
+	return 0;
+}
+
 static int nt36532_prepare(struct drm_panel *panel)
 {
 	struct nt36532 *nt = to_nt36532(panel);
 	struct mipi_dsi_multi_context ctx = { .dsi = nt->dsi };
 	int ret;
 
-	ret = regulator_enable(nt->vddi);
+	ret = nt36532_power_on(nt);
 	if (ret)
 		return ret;
-	usleep_range(2000, 3000);
-
-	ret = regulator_enable(nt->avdd);
-	if (ret)
-		goto err_vddi;
-	usleep_range(2000, 3000);
-	ret = regulator_enable(nt->avee);
-	if (ret)
-		goto err_vsp;
 
 	gpiod_set_value_cansleep(nt->reset_gpio, 1);
 	usleep_range(10000, 11000);
@@ -175,21 +221,10 @@ static int nt36532_prepare(struct drm_panel *panel)
 	mipi_dsi_msleep(&ctx, 150);
 	mipi_dsi_dcs_set_display_on_multi(&ctx);
 	mipi_dsi_msleep(&ctx, 20);
-	if (ctx.accum_err) {
-		ret = ctx.accum_err;
-		goto err_reset;
-	}
+	if (ctx.accum_err)
+		nt36532_power_off(nt);
 
-	return 0;
-
-err_reset:
-	gpiod_set_value_cansleep(nt->reset_gpio, 1);
-	regulator_disable(nt->avee);
-err_vsp:
-	regulator_disable(nt->avdd);
-err_vddi:
-	regulator_disable(nt->vddi);
-	return ret;
+	return ctx.accum_err;
 }
 
 static int nt36532_unprepare(struct drm_panel *panel)
@@ -202,15 +237,37 @@ static int nt36532_unprepare(struct drm_panel *panel)
 	mipi_dsi_dcs_enter_sleep_mode_multi(&ctx);
 	mipi_dsi_msleep(&ctx, 120);
 
-	gpiod_set_value_cansleep(nt->reset_gpio, 1);
-	usleep_range(5000, 6000);
-	regulator_disable(nt->avee);
-	usleep_range(2000, 3000);
-	regulator_disable(nt->avdd);
-	regulator_disable(nt->vddi);
+	if (!ctx.accum_err && nt->desc->touch_power_shared &&
+	    system_state == SYSTEM_RUNNING && !pm_suspend_in_progress() &&
+	    drm_panel_followers_need_power(panel))
+		return 0;
+
+	/* DSI has been shut down even if a supply cannot yet be released. */
+	nt36532_power_off(nt);
 
 	return 0;
 }
+
+static void nt36532_follower_power_lost(struct drm_panel *panel)
+{
+	nt36532_power_off(to_nt36532(panel));
+}
+
+static int nt36532_suspend(struct device *dev)
+{
+	struct nt36532 *nt = dev_get_drvdata(dev);
+	struct drm_panel *panel = &nt->panel;
+	int ret = 0;
+
+	mutex_lock(&panel->follower_lock);
+	if (!panel->prepared)
+		ret = nt36532_power_off(nt);
+	mutex_unlock(&panel->follower_lock);
+
+	return ret;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(nt36532_pm_ops, nt36532_suspend, NULL);
 
 static int nt36532_get_modes(struct drm_panel *panel,
 			     struct drm_connector *connector)
@@ -241,6 +298,7 @@ static int nt36532_get_modes(struct drm_panel *panel,
 static const struct drm_panel_funcs nt36532_funcs = {
 	.prepare = nt36532_prepare,
 	.unprepare = nt36532_unprepare,
+	.follower_power_lost = nt36532_follower_power_lost,
 	.get_modes = nt36532_get_modes,
 };
 
@@ -297,15 +355,12 @@ static int nt36532_probe(struct mipi_dsi_device *dsi)
 	if (ret)
 		return dev_err_probe(dev, ret, "invalid DSC configuration\n");
 
-	nt->vddi = devm_regulator_get(dev, "vddi");
-	if (IS_ERR(nt->vddi))
-		return dev_err_probe(dev, PTR_ERR(nt->vddi), "no vddi\n");
-	nt->avdd = devm_regulator_get(dev, "avdd");
-	if (IS_ERR(nt->avdd))
-		return dev_err_probe(dev, PTR_ERR(nt->avdd), "no avdd\n");
-	nt->avee = devm_regulator_get(dev, "avee");
-	if (IS_ERR(nt->avee))
-		return dev_err_probe(dev, PTR_ERR(nt->avee), "no avee\n");
+	nt->supplies[NT36532_VDDI].supply = "vddi";
+	nt->supplies[NT36532_AVDD].supply = "avdd";
+	nt->supplies[NT36532_AVEE].supply = "avee";
+	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(nt->supplies), nt->supplies);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to get panel supplies\n");
 
 	/* Hold the panel in reset until it is prepared. */
 	nt->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
@@ -342,6 +397,15 @@ static void nt36532_remove(struct mipi_dsi_device *dsi)
 
 	mipi_dsi_detach(dsi);
 	drm_panel_remove(&nt->panel);
+
+	mutex_lock(&nt->panel.follower_lock);
+	nt36532_power_off(nt);
+	mutex_unlock(&nt->panel.follower_lock);
+}
+
+static void nt36532_shutdown(struct mipi_dsi_device *dsi)
+{
+	nt36532_suspend(&dsi->dev);
 }
 
 /* The 144 Hz mode; the frame is 2 x 1472 pixels wide, one stripe per link. */
@@ -416,6 +480,7 @@ static const struct nt36532_desc tb375fc_tianma = {
 	.modes = tb375fc_tianma_modes,
 	.num_modes = ARRAY_SIZE(tb375fc_tianma_modes),
 	.hs_rate = 998137000,
+	.touch_power_shared = true,
 };
 
 static const struct of_device_id nt36532_of_match[] = {
@@ -428,9 +493,11 @@ MODULE_DEVICE_TABLE(of, nt36532_of_match);
 static struct mipi_dsi_driver nt36532_driver = {
 	.probe = nt36532_probe,
 	.remove = nt36532_remove,
+	.shutdown = nt36532_shutdown,
 	.driver = {
 		.name = "panel-novatek-nt36532",
 		.of_match_table = nt36532_of_match,
+		.pm = pm_sleep_ptr(&nt36532_pm_ops),
 	},
 };
 module_mipi_dsi_driver(nt36532_driver);
