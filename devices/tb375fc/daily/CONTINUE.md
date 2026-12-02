@@ -65,9 +65,13 @@ git push -u fork refs/heads/tb375fc-daily-20261202:refs/heads/tb375fc-daily-2026
 
 当前验收使用 Alpine 3.23.8 AArch64、Sway 和 foot。MT6897 的内屏 KMS、Mali GLES 和 Wayland 应用已在板上运行；Denial 的 Flutter 桌面首帧、触控及关屏恢复尚待实测。各硬件项目的证据等级见[日用范围](README.md)和[板测记录](RESULT.md)。
 
-1. 单独准备测试根文件系统。可选 Debian 13 ARM64，通过官方签名 APT 源安装 `denial`。保留与板测内核匹配的模块、固件、音频配置与板级启动顺序，确认新根的 Mesa 能驱动 Mali。现有日用镜像是只读 Alpine 3.23；官方 Alpine APK 面向 3.24 x86-64。继续使用 Alpine AArch64 需另行构建并验证兼容的用户空间。[官方安装说明](https://github.com/denialwm/denial/blob/main/docs/INSTALL.md)
-2. 在测试系统的用户会话中用 `denial-session --check` 检查设备选择。按板上枚举结果将 DSI 对应的 KMS 卡与 Mali 渲染节点分别配置为 `DENIAL_DRM_DEVICE` 和 `DENIAL_RENDER_DEVICE`。让 Sway 释放显示设备，再用 `/usr/bin/denial-session` 启动。Denial 的 Flutter 使用 Impeller GLES。[官方会话与渲染说明](https://github.com/denialwm/denial/blob/main/docs/SESSION_STARTUP.md)
-3. 在内屏看到 Denial shell、用手指启动 Wayland 应用，再检查 120 Hz、闲置关屏和 RTC 唤醒后同会话恢复。记录版本、渲染设备及实测结果，再更新兼容状态。
+优先采用官方 Denial Mobile 通用镜像。它基于 Arch Linux ARM，预装 Denial、移动应用与 Droidloom。官方安装手册列出的 `denial-mobile-2026.11.15.zip`（1.8 GB）包含系统 `userdata.img`、通用安装程序 `init_boot.img`、`flash.sh` 和校验清单。机型内核 `boot.img` 单独提供。手册当前列出五款有 boot 包的设备，TB375FC 尚待适配。[官方移动安装手册](https://manual.denialwm.org/docs/install-on-a-phone/)
+
+1. 在主机下载并核对 ZIP 的外部 SHA-256 和包内 `SHA256SUMS`，检查安装程序的启动参数、固件发现方式、根分区和内核模块要求。
+2. 用已验证的 FC 内核、DTB 和匹配模块制作 TB375FC 专用 boot 包。现有日用镜像从 `boot_a` 固定偏移挂载 Alpine SquashFS；官方安装程序从 `denial` 或 `userdata` 寻找系统。需核对原厂 082 的 LK 启动头、ramdisk 传递及实际分区布局，验证内核能把控制权交给安装程序。已有 02 整槽备份只覆盖 boot_a。手册说明写入 `userdata` 会清除 Android 用户数据；首次板测前先确认目标与对应回退范围。
+3. 接通已有内屏、Mali、输入、无线和板载音频所需的固件及配置。以 Denial 首帧、手指启动应用、120 Hz、关屏和 RTC 唤醒后同会话恢复为首轮验收。Droidloom 的 Android 应用另行实测。[会话与渲染说明](https://github.com/denialwm/denial/blob/main/docs/SESSION_STARTUP.md)
+
+如只需独立调试桌面会话，Debian 13 ARM64 的官方软件包也可用于测试。[桌面安装说明](https://github.com/denialwm/denial/blob/main/docs/INSTALL.md)
 
 ## 向 Denial 项目贡献机型支持
 
