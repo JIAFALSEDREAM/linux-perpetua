@@ -1,0 +1,73 @@
+#!/bin/bash
+# Build from signed Alpine packages, pinned Git recipes and factory inputs.
+set -euo pipefail
+umask 022
+here=$(cd "$(dirname "$0")" && pwd)
+out=$(realpath -m "${1:?usage: build NEW_OUTPUT_DIRECTORY}")
+w=$out/userland
+mkdir -p "$out"
+mkdir -m700 "$w"
+mkdir -p "$w"/{src,gfx/cache/apks,wifi,base}
+bringup=${BRINGUP:-/home/halo/gitRepo/denial/tb375fc-bringup}
+state=${PERPETUA_STATE:-/home/halo/.local/state/perpetua}
+g=$state/tb375fc-persistent-graphics
+bt=$bringup/stage4/bt-audio-I4Ppl7
+(cd "$bringup" && sha256sum --quiet -c "$here/bringup.sha256")
+(cd "$state" && sha256sum --quiet -c "$here/helpers.sha256")
+export BRINGUP="$bringup" PERPETUA_STATE="$state" APK=$bt/userspace/tools/apk.static
+gr=$w/src/devices/tb375fc/graphics
+bz=$w/src/devices/tb375fc/bluez
+git -C "$(git -C "$here" rev-parse --show-toplevel)" archive b94be32d6d858f1f2f02b7bea96cd20d809b69a8 devices/tb375fc/graphics devices/tb375fc/bluez | tar -x -C "$w/src"
+(cd "$bt/userspace" && sha256sum --quiet -c INPUTS.sha256)
+fetch() {
+    if [[ -n ${ARCHIVES:-} && -f "$ARCHIVES/${2#"$w"/}" ]]; then
+        cp "$ARCHIVES/${2#"$w"/}" "$2"
+        return
+    fi
+    curl -fsSL --retry 3 --connect-timeout 15 --max-time 240 "$1" -o "$2"
+}
+fetch https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/alpine-minirootfs-3.23.8-aarch64.tar.gz "$w/base.tgz"
+printf '%s  %s\n' 3f1bd6811370264cc363bb991ff15ac67621b239ea6e25ff2eb22af3d0641473 "$w/base.tgz" | sha256sum -c -
+while read -r hash pkg; do
+    fetch "https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/$pkg" "$w/wifi/$pkg"
+done < "$here/wifi.sha256"
+(cd "$w/wifi" && sha256sum -c "$here/wifi.sha256")
+tar --no-same-owner -xzf "$w/base.tgz" -C "$w/base"
+"$APK" --root "$w/base" --arch aarch64 --repositories-file /dev/null --no-scripts --usermode add "$w"/wifi/*.apk
+"$bt/userspace/stage.sh" "$w/base"
+# The source and distribution archives are immutable caches. prepare.sh verifies
+# each digest and APK signature before extracting a new toolchain and sysroot.
+for name in mesa-26.3.1.tar.xz aarch64--musl--stable-2025.08-1.tar.xz; do
+    cp "$g/cache/$name" "$w/gfx/cache/"
+done
+while read -r kind repo name version hash; do
+    pkg=$name-$version.apk
+    for cache in "$g/cache/apks" "$state/tb375fc-idle-suspend-power/cache/apks"; do
+        if [[ -f $cache/$pkg ]]; then cp "$cache/$pkg" "$w/gfx/cache/apks/"; break; fi
+    done
+done < "$gr/alpine-packages.tsv"
+"$gr/prepare.sh" "$w/gfx" "$w/base"
+export PATH="$g/host/usr/bin:$PATH" MESA_NATIVE_FILE="$g/native.ini"
+export QEMU_AARCH64="$g/host/usr/bin/qemu-aarch64" PYTHONPATH="$g/host/usr/lib/python3/dist-packages"
+export LD_LIBRARY_PATH="$g/host/usr/lib/x86_64-linux-gnu:$g/host/usr/lib/llvm-19/lib"
+export C_INCLUDE_PATH="$g/host/usr/include" CPLUS_INCLUDE_PATH="$g/host/usr/include"
+"$gr/build-mesa.sh" "$w/gfx"
+"$gr/build-checks.sh" "$w/gfx" "$bringup"
+bluez_inputs=$state/tb375fc/wireless-resume
+sdk=$w/bluez-sdk
+mkdir "$sdk"
+(cd "$bluez_inputs/alpine-apks" && sha256sum --quiet -c "$here/bluez-sdk.sha256")
+while read -r hash name; do
+    pkg=$bluez_inputs/alpine-apks/$name
+    "$APK" verify --keys-dir "$w/base/etc/apk/keys" "$pkg"
+    tar --ignore-zeros --warning=no-unknown-keyword --no-same-owner \
+        --exclude='.SIGN.*' --exclude='.PKGINFO' --exclude='.*install' \
+        --exclude='.*upgrade' --exclude='.trigger' -xzf "$pkg" -C "$sdk"
+done < "$here/bluez-sdk.sha256"
+mkdir -p "$sdk/lib"
+cp -a "$w/base/lib/"*musl* "$sdk/lib/"
+ln -s ld-musl-aarch64.so.1 "$sdk/lib/libc.so"
+"$bz/build-daemon.sh" "$bluez_inputs" "$w/gfx/toolchain" "$sdk" "$w/bluez-build"
+"$bz/make-apk.sh" "$bt/userspace/packages/bluez-5.85-r0.apk" "$w/base/etc/apk/keys" \
+    "$w/bluez-build/bluetoothd" "$w/bluez-5.85_p1-r0.apk"
+exec "$here/stage" "$out"

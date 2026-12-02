@@ -1,0 +1,70 @@
+#!/bin/bash
+# Stage into a new directory. The caller installs its own matching kernel modules.
+set -euo pipefail
+umask 022
+here=$(cd "$(dirname "$0")" && pwd)
+out=$(realpath "$1")
+w=$out/userland
+root=$out/rootfs
+test ! -e "$root"
+stage=$(mktemp -d "$w/root.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+# mktemp's mode would otherwise become the SquashFS root inode's mode.
+chmod 755 "$stage"
+b=${BRINGUP:-/home/halo/gitRepo/denial/tb375fc-bringup}
+state=${PERPETUA_STATE:-/home/halo/.local/state/perpetua}
+bt=$b/stage4/bt-audio-I4Ppl7
+gr=$w/src/devices/tb375fc/graphics
+export APK=$bt/userspace/tools/apk.static SOURCE_DATE_EPOCH=1794952800
+printf '%s  %s\n' 3f1bd6811370264cc363bb991ff15ac67621b239ea6e25ff2eb22af3d0641473 "$w/base.tgz" \
+    3ba4cf63aa95918fac5a5d12b1340f70a80d4da9881e6782e9c51748aba49ec2 "$w/bluez-5.85_p1-r0.apk" | sha256sum -c -
+(cd "$w/wifi" && sha256sum --quiet -c "$here/wifi.sha256")
+(cd "$bt/userspace" && sha256sum --quiet -c INPUTS.sha256)
+tar -xzf "$w/base.tgz" --no-same-owner --same-permissions -C "$stage"
+apk=("$APK" --root "$stage" --arch aarch64 --repositories-file /dev/null --no-network --no-logfile --no-cache --no-scripts --usermode)
+"${apk[@]}" add "$w"/wifi/*.apk
+"$bt/userspace/stage.sh" "$stage"
+"$bt/state/stage.sh" "$stage" "$bt/private/state-candidate/state.conf"
+"${apk[@]}" --allow-untrusted add "$w/bluez-5.85_p1-r0.apk"
+"$b/stage4/gpu/stage-firmware.sh" "$stage"
+fw=$b/evidence/stock-Jfehrt/firmware/lib/firmware
+install -Dm644 "$fw/novatek_ts_fw_tm.bin" "$stage/lib/firmware/novatek_ts_fw_tm.bin"
+install -Dm600 "$fw/mediatek/tb375fc-wifi-nvram.bin" "$stage/lib/firmware/mediatek/tb375fc-wifi-nvram.bin"
+install -d "$stage/lib/firmware/lenovo/tb375fc"
+install -m644 "$bt"/private/aw883xx_acf_{gyt,yc}.bin "$stage/lib/firmware/lenovo/tb375fc/"
+install -m600 "$bt/private/"{aw_cali.bin,bluetooth-address} "$stage/etc/tb375fc/"
+"$b/stage3/ufs-root/configure-dhcp.sh" "$stage"
+python3 - "$b/stage3/ufs-root/tb-init" "$stage/sbin/tb-init" <<'PY'
+from pathlib import Path
+import sys
+text = Path(sys.argv[1]).read_text()
+old = '    sh /etc/tb-modules > /run/modules.log 2>&1 &'
+assert text.count(old) == 1
+Path(sys.argv[2]).write_text(text.replace(old, '''    (
+        sh /etc/tb-modules > /run/modules.log 2>&1
+        /usr/libexec/tb375fc/sound-up > /run/sound.log 2>&1 &
+        /usr/libexec/tb375fc/bluetooth-up > /run/bluetooth.log 2>&1
+        wait
+    ) &'''))
+PY
+chmod 755 "$stage/sbin/tb-init"
+# The upstream staging recipe checks for panthor.ko from a prepopulated
+# root. The final packer owns modules, and validates them after this stage.
+sed '/^test -r "\$root\/lib\/tb-modules\/panthor\.ko"$/d' "$gr/stage-root.sh" > "$gr/stage-userland.sh"
+bash "$gr/stage-userland.sh" "$w/gfx" "$stage"
+# Give the local desktop account access to eudev-managed ALSA PCM devices.
+sed -i 's/^audio:x:18:$/audio:x:18:graphics/' "$stage/etc/group"
+grep -qx 'audio:x:18:graphics' "$stage/etc/group"
+helpers=$stage/usr/libexec/tb375fc/opt-in
+install -d "$helpers"
+install -m755 "$state/tb375fc/typec/"{usb-device-ecm,usb3-host-snapshot}.sh \
+    "$state/tb375fc-microsd-948c50a14ce6d82c/microsd-accept.sh" \
+    "$b/../build-tb375fc-otg/usb-storage-accept.sh" "$helpers/"
+install -Dm755 "$b/stage4/charging/observe-pd.sh" "$helpers/observe-pd.sh"
+(cd "$stage" && sha256sum --quiet -c "$here/overlay.sha256")
+test "$(stat -c '%a' "$stage/bin/busybox")" = 755
+test "$(stat -c '%a' "$stage/usr/libexec/dbus-daemon-launch-helper")" = 4750
+test -x "$stage/usr/bin/swayidle"
+cmp "$stage/usr/lib/bluetooth/bluetoothd" "$w/bluez-build/bluetoothd"
+"$APK" --root "$stage" --arch aarch64 --no-network --repositories-file /dev/null info -v | LC_ALL=C sort > "$w/packages.txt"
+mv -T "$stage" "$root"

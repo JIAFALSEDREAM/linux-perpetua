@@ -1,0 +1,40 @@
+#!/bin/bash
+# Validate the staged userland and optionally the final packed filesystem.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(realpath "${1:?usage: verify ROOT [SQUASHFS]}")
+qemu=${QEMU_AARCH64:-qemu-aarch64}
+run() { "$qemu" -L "$root" "$root/$1" "${@:2}"; }
+(
+    cd "$root"
+    sha256sum --quiet -c "$here/overlay.sha256"
+    test "$(cat etc/apk/arch)" = aarch64
+    test "$(cat etc/alpine-release)" = 3.23.8
+    test "$(readlink etc/resolv.conf)" = /run/resolv.conf
+    grep -qx 'audio:x:18:graphics' etc/group
+    grep -Eq '^video:[^:]*:[0-9]+:(.*,)?graphics(,.*)?$' etc/group
+    for input in etc/tb375fc/{aw_cali.bin,bluetooth-address} lib/firmware/mediatek/tb375fc-wifi-nvram.bin; do
+        test -s "$input" && test "$(stat -c %a "$input")" = 600
+    done
+    test -s lib/firmware/novatek_ts_fw_tm.bin
+    test -x usr/bin/swayidle
+    for command in usr/libexec/tb375fc/{desktop,mount-state,bluetooth-up,sound-up,opt-in/*.sh} sbin/tb-init; do
+        sh -n "$command"
+    done
+    printf '%s  %s\n' 9dbcabfffad05b0fb981cfa308f004514bfd5dba5287d935db2facaddf47e3de usr/lib/bluetooth/bluetoothd | sha256sum --quiet -c -
+)
+run usr/bin/sway --version
+run usr/bin/foot --version
+run usr/lib/bluetooth/bluetoothd --version
+run sbin/wpa_supplicant -v
+if [[ $# = 2 ]]; then
+    unsquashfs -lln "$2" | awk '
+        $NF == "squashfs-root/usr/libexec/dbus-daemon-launch-helper" {
+            ok=($1=="-rwsr-x---" && $2=="0/101")
+        }
+        END {exit !ok}'
+    while read -r digest path; do
+        actual=$(unsquashfs -cat "$2" "${path#./}" | sha256sum)
+        test "${actual%% *}" = "$digest"
+    done < "$here/overlay.sha256"
+fi

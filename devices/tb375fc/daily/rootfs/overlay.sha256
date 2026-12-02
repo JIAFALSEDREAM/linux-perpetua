@@ -1,0 +1,13 @@
+c7d22d4ad77874f81c4f8b8adb137761fe3fb1e445ef0d40495573e1e6e659dc  ./etc/asound.conf
+472663d8586038cc22231b40078f977b70a3597addd937602425c1128eab3f05  ./etc/tb375fc/sway.conf
+088666a7fe7f6c04da79fd166a1186f1c74d4223725ee6eb88ee99b5806b0c6c  ./etc/udev/rules.d/99-tb375fc-render.rules
+e6ae326a6562e26eabcd2aa5bae84008f00611d9a2bf1722afa8bb760452649c  ./lib/firmware/arm/mali/arch11.8/mali_csffw.bin.zst
+eb07f2877b21b5a59835e09c37905755555eda9d993601efa1f98194d519aa32  ./lib/firmware/lenovo/tb375fc/aw883xx_acf_gyt.bin
+a1d65243fbf7a102ceecd858eb3402f8bc827f652a816fb4e1f8e35bc00d6e5f  ./lib/firmware/lenovo/tb375fc/aw883xx_acf_yc.bin
+45be28af501379451fee7528461a5683c262e0bd67ae47add352f694cc63f2b2  ./usr/libexec/tb375fc/bluetooth-up
+4a93d3f4280e21030064dccda6befe22b0d8487937c78ce7ac423787d8abbb21  ./usr/libexec/tb375fc/desktop
+f9b5bf488988066f80405554dbd87629edf7f1c21713b2ee70df9c438670bcde  ./usr/libexec/tb375fc/mount-state
+e3fdad1133c7437901a74dfc658e94dcf778608684b30533eb6756fe7d890393  ./usr/libexec/tb375fc/sound-up
+b89685cfe6b7a6a5562bd3925765cdc3a028aee00e70b7fa5ffa7b7548dac20d  ./usr/share/alsa/ucm2/conf.d/TB375FC/HiFi.conf
+83a5b9d5a42b49a97c06e03133444527dd9568d40d7c3e4eb485e35113bae804  ./usr/share/alsa/ucm2/conf.d/TB375FC/TB375FC.conf
+8d5663c2f243660d71a8a7721e9ed44a513c4837f58447c7a59d9ec585d3d776  ./sbin/tb-init
