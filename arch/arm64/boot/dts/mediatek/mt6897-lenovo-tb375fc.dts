@@ -279,7 +279,8 @@
 };
 
 &{/soc} {
-	mmc@11240000 {
+	msdc1: mmc@11240000 {
+		status = "disabled";
 		compatible = "mediatek,mt6897-mmc";
 		reg = <0 0x11240000 0 0x1000>,
 		      <0 0x11e00000 0 0x1000>;
@@ -417,7 +418,7 @@
 		interrupt-parent = <&pio>;
 		interrupts = <7 IRQ_TYPE_LEVEL_LOW>;
 
-		charger {
+		mt6375_charger: charger {
 			compatible = "mediatek,mt6375-charger";
 			monitored-battery = <&battery>;
 			mediatek,fuel-gauge = <&battery_gauge>;

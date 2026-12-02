@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: GPL-2.0
+#include "mt6897-lenovo-tb375fc.dts"
+
+&ssusb {
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
+	vusb33-supply = <&mt6368_vusb>;
+
+	port {
+		mtu3_role: endpoint {
+			remote-endpoint = <&usb_c_hs>;
+		};
+	};
+};
+
+&xhci0 {
+	status = "okay";
+};
+
+&charge_pump {
+	usb_otg_switch: usb-otg-switch-regulator {
+		regulator-name = "usb-otg-switch";
+	};
+};
+
+&mt6375_tcpc {
+	vbus-supply = <&usb_otg_vbus>;
+
+	connector {
+		data-role = "dual";
+		power-role = "dual";
+		try-power-role = "sink";
+		source-pdos = <PDO_FIXED(5000, 500, PDO_FIXED_USB_COMM)>;
+
+		port {
+			usb_c_hs: endpoint {
+				remote-endpoint = <&mtu3_role>;
+			};
+		};
+	};
+};
+
+&mt6375_charger {
+	usb_otg_vbus: usb-otg-vbus-regulator {
+		regulator-name = "usb-otg-vbus";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		vbus-switch-supply = <&usb_otg_switch>;
+	};
+};

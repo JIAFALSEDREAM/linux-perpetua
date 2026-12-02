@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-2.0
+#include "mt6897-lenovo-tb375fc.dts"
+
+/ {
+	usb-dp-selector {
+		compatible = "mediatek,mt6897-usb-dp-selector";
+		mediatek,pinctrl = <&pio>;
+		orientation-switch;
+
+		port {
+			selector_usb_c: endpoint {
+				remote-endpoint = <&usb_c_selector>;
+			};
+		};
+	};
+
+	univpll_d5_d4: clock-univpll-d5-d4 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <124800000>;
+		clock-output-names = "univpll_d5_d4";
+	};
+};
+
+&ssusb {
+	/delete-property/ mediatek,u3p-dis-msk;
+
+	clocks = <&topckgen CLK_TOP_USB_TOP>;
+	clock-names = "sys_ck";
+	phys = <&u2port0 PHY_TYPE_USB2>, <&u3port0 PHY_TYPE_USB3>;
+	maximum-speed = "super-speed";
+	vusb33-supply = <&mt6368_vusb>;
+};
+
+&xsphy {
+	reg = <0 0x11e43000 0 0x200>;
+	ranges = <0 0 0x11e40000 0x3900>;
+
+	u3port0: usb-phy@3400 {
+		reg = <0x3400 0x500>;
+		clocks = <&clk26m>;
+		clock-names = "ref";
+		#phy-cells = <1>;
+	};
+};
+
+&pio {
+	i2c2_pins: i2c2-pins {
+		pins {
+			pinmux = <PINMUX_GPIO141__FUNC_SCL2>,
+				 <PINMUX_GPIO142__FUNC_SDA2>;
+		};
+	};
+};
+
+&{/soc} {
+	i2c@11b70000 {
+		compatible = "mediatek,mt6897-i2c", "mediatek,mt8188-i2c";
+		reg = <0 0x11b70000 0 0x1000>, <0 0x11300300 0 0x100>;
+		interrupts = <GIC_SPI 188 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&imp_iic_wrap_en CLK_IMPEN_I2C2>, <&peri_faxi_ck>;
+		clock-names = "main", "dma";
+		clock-div = <1>;
+		clock-frequency = <1000000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&i2c2_pins>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		typec-mux@28 {
+			compatible = "parade,ps5170";
+			reg = <0x28>;
+			enable-gpios = <&pio 16 GPIO_ACTIVE_HIGH>;
+			mediatek,vs-voter = <&mt6363 0x189a 0x20>;
+			orientation-switch;
+
+			port {
+				redriver_usb_c: endpoint {
+					remote-endpoint = <&usb_c_redriver>;
+				};
+			};
+		};
+	};
+};
+
+&mt6375_tcpc {
+	connector {
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@1 {
+				reg = <1>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				usb_c_selector: endpoint@0 {
+					reg = <0>;
+					remote-endpoint = <&selector_usb_c>;
+				};
+
+				usb_c_redriver: endpoint@1 {
+					reg = <1>;
+					remote-endpoint = <&redriver_usb_c>;
+				};
+			};
+		};
+	};
+};

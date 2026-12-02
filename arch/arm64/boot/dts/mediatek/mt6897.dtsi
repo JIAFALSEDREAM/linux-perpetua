@@ -451,7 +451,20 @@
 			phys = <&u2port0 PHY_TYPE_USB2>;
 			/* The USB3 port needs the Type-C mux, which has no driver yet. */
 			mediatek,u3p-dis-msk = <1>;
+			#address-cells = <2>;
+			#size-cells = <2>;
+			ranges;
 			status = "disabled";
+
+			xhci0: usb@11200000 {
+				compatible = "mediatek,mt6897-xhci", "mediatek,mtk-xhci";
+				reg = <0 0x11200000 0 0x1000>;
+				reg-names = "mac";
+				interrupts = <GIC_SPI 161 IRQ_TYPE_LEVEL_HIGH 0>;
+				clocks = <&clk26m>;
+				clock-names = "sys_ck";
+				status = "disabled";
+			};
 		};
 
 		ufshci: ufshci@112b0000 {
