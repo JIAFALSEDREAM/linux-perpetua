@@ -53,10 +53,22 @@ git log --oneline tb375fc-daily-20261202..refs/archive/tb375fc-camera
 
 ## 推送日用分支
 
-发布这一版可直接从任一工作树执行：
+本机的 `origin` 指向上游 `denialwm/linux-perpetua`，`fork` 指向已发布日用分支的 `JIAFALSEDREAM/linux-perpetua`。从这份仓库的任一工作树更新个人 fork：
 
 ```sh
-git push -u origin refs/heads/tb375fc-daily-20261202:refs/heads/tb375fc-daily-20261202
+git push -u fork refs/heads/tb375fc-daily-20261202:refs/heads/tb375fc-daily-20261202
 ```
 
 这条命令只推送命名的日用分支。主仓 `perpetua/v7.3` 的在途改动留在原工作树。截至归档时，本地跟踪的上游 `origin/perpetua/v7.3` 为 `f57492c45`，比共同基点多 149 个提交。将来若要合回该上游，应在新的集成分支上处理差异并重新验证。
+
+## 在平板上运行 Denial
+
+当前验收使用 Alpine 3.23.8 AArch64、Sway 和 foot。MT6897 的内屏 KMS、Mali GLES 和 Wayland 应用已在板上运行；Denial 的 Flutter 桌面首帧、触控及关屏恢复尚待实测。各硬件项目的证据等级见[日用范围](README.md)和[板测记录](RESULT.md)。
+
+1. 单独准备测试根文件系统。可选 Debian 13 ARM64，通过官方签名 APT 源安装 `denial`。保留与板测内核匹配的模块、固件、音频配置与板级启动顺序，确认新根的 Mesa 能驱动 Mali。现有日用镜像是只读 Alpine 3.23；官方 Alpine APK 面向 3.24 x86-64。继续使用 Alpine AArch64 需另行构建并验证兼容的用户空间。[官方安装说明](https://github.com/denialwm/denial/blob/main/docs/INSTALL.md)
+2. 在测试系统的用户会话中用 `denial-session --check` 检查设备选择。按板上枚举结果将 DSI 对应的 KMS 卡与 Mali 渲染节点分别配置为 `DENIAL_DRM_DEVICE` 和 `DENIAL_RENDER_DEVICE`。让 Sway 释放显示设备，再用 `/usr/bin/denial-session` 启动。Denial 的 Flutter 使用 Impeller GLES。[官方会话与渲染说明](https://github.com/denialwm/denial/blob/main/docs/SESSION_STARTUP.md)
+3. 在内屏看到 Denial shell、用手指启动 Wayland 应用，再检查 120 Hz、闲置关屏和 RTC 唤醒后同会话恢复。记录版本、渲染设备及实测结果，再更新兼容状态。
+
+## 向 Denial 项目贡献机型支持
+
+内核贡献目标为 `denialwm/linux-perpetua` 的当前发布分支。以最新基线整理 TB375FC 绑定、驱动、板级 DTS 和机型配置，保留同 SoC 的 TB373FU 回归。PR 说明应列出原厂 082 版本、构建与 `devices/check` 输出、原厂 DT 的 handoff 正反例、充电结果以及每项硬件的可用程度。原厂 DT 按贡献指南随 PR 提供。上游内核 PR 范围为内核；镜像打包、用户态软件与桌面会话分别维护。[上游机型贡献指南](https://github.com/denialwm/linux-perpetua/blob/perpetua/v7.3/.github/CONTRIBUTING.md)

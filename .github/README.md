@@ -19,6 +19,8 @@ Each release has its own branch, `perpetua/v<version>`: the upstream tag
 | `roadstr` | Motorola Edge 70            | Qualcomm Eliza              |
 | `aston`   | OnePlus Ace 3 / OnePlus 12R | Qualcomm SM8550             |
 
+This fork also carries tested Linux support for the Lenovo Xiaoxin Pad Pro 12.7 (2025), TB375FC (MT6897). Its daily image runs Sway. See the [board test results](../devices/tb375fc/daily/RESULT.md) and [Denial session bring-up plan](../devices/tb375fc/daily/CONTINUE.md).
+
 Every device has its own build: its own kernel image, with its own device tree
 built in, and its own configuration. `devices/<codename>/` holds each device,
 and [devices/README](../devices/README) describes the layout.
