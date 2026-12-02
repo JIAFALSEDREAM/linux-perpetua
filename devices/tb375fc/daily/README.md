@@ -2,6 +2,8 @@
 
 目标硬件为国行 082、Novatek 天马内屏、LK 普通启动的 TB375FC。本配方构建带 UFS initramfs 的内核、模块、四种 FC DTB、Alpine 3.23.8 根及签名的 64 MiB `boot_a`。原厂 082 提供启动头、板上固件及本机校准数据。蓝牙通过原有状态卷找回配对，Wi-Fi 测试凭据仅存在于测试期间。
 
+后续兼容工作的起点、历史专题恢复命令和推送目标见[续做说明](CONTINUE.md)。
+
 ## 构建
 
 在本仓库根运行。选择新目录；`ARCHIVES` 可指向以往保存的原始 Alpine 包，目录布局见 [rootfs 配方](rootfs/README.md)。签名密钥取自本机签名环境。以下路径对应本机已有主机工具和输入。
@@ -43,8 +45,8 @@ cat "$out/package/SHA256SUMS"
 | USB 2.0 OTG | 已合入角色图、xHCI、5 V/500 mA 源供电和与 PPS 的互锁。构建时选 `-usb2-otg` DTB，保留 sink 优先。实体 VBUS 与换向仍待配件。 |
 | USB 3.x | 已合入 XS-PHY、方向选择器和 PS5170。构建时选 `-usb3-device` DTB，仅启用 SuperSpeed 受电设备配置。USB3 主机组合保留原拓扑与虚拟协议证据。日用 DTB 为高速 USB2 peripheral。 |
 | USB 数字音频 | 镜像随附同构建的 ALSA UAC 模块。OTG 主机模式下按需加载 `/etc/tb-uac-module-list` 中尚未装入的模块。实体录放、桌面路由仍待配件。 |
-| 模拟耳机、DP | 模拟 jack 的 codec/ADC/FSA4480 主机验证成果与 DP 分段实现保存在 `tb375fc-typec-super-speed-dp-audio`。日用板级未接出被动模拟音频或外接 DP。 |
-| 相机、旋转/照度、指纹 | 双摄 RAW、重开及 RTC 取帧保存在 `tb375fc-camera`，实景校色延期。SCP/SensorProxy、Goodix/TEE 的已有验证分别保存在 `tb375fc-scp-sensors`、`tb375fc-goodix-fingerprint`，未作为日用硬件服务启用。 |
+| 模拟耳机、DP | 模拟 jack 的 codec/ADC/FSA4480 主机验证成果与 DP 分段实现保存在归档专题 `tb375fc-typec-super-speed-dp-audio`。日用板级未接出被动模拟音频或外接 DP。 |
+| 相机、旋转/照度、指纹 | 双摄 RAW、重开及 RTC 取帧保存在归档专题 `tb375fc-camera`，实景校色延期。SCP/SensorProxy、Goodix/TEE 的已有验证分别保存在 `tb375fc-scp-sensors`、`tb375fc-goodix-fingerprint`，未作为日用硬件服务启用。 |
 | 延期 | 无线晚阶段中止诊断、动态分辨率、真实传感器握手、指纹录入、DP 首帧和进一步相机校色。保留已验收启动参数 `clk_ignore_unused pd_ignore_unused`。 |
 
 三个可选 DTB 均独立继承默认 FC 树。选择时在另一个构建目录配置 `CONFIG_BUILTIN_DTB_NAME="mediatek/mt6897-lenovo-tb375fc-<后缀>"`，执行 `olddefconfig` 并重新构建、签名。默认签名镜像内嵌普通 FC 树。原有 VDEC 与 microSD 共用 TOPCKGEN/APMIXEDSYS，整合后保留两组 mux/PLL，USB3 使用同一 UNIVPLL 分频；OTG 与 USB3 保持独立板级配置。
