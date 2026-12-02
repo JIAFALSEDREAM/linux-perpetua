@@ -1,0 +1,44 @@
+#!/bin/sh
+# Run from ACM with the 120 Hz DSI mode active and KMS available.
+set -eu
+bundle=$(dirname "$(realpath "$0")")
+(cd "$bundle" && sha256sum -c SHA256SUMS)
+proc=/proc sys=/sys
+. "$bundle/guard.sh"
+. "$bundle/power.sh"
+out=$(mktemp -d /run/tb-4k30.XXXXXX)
+power_log=$out/power.tsv peak_discharge_ua=0 player=
+power_header > "$power_log"
+trap 'stop_player' EXIT
+trap 'exit 130' TERM INT
+echo "RESULTS=$out"
+cat /proc/sys/kernel/random/boot_id > "$out/boot-id"
+clock_cfg() { echo NA; }
+for label in pilot1 pilot2 soak; do
+    case $label in
+        pilot*) clip=hevc-main-4k30-seed.mp4; seconds=12; interval=1 ;;
+        soak) clip=hevc-main-4k30-16min.mp4; seconds=960; interval=5 ;;
+    esac
+    play_log=$out/$label.player telemetry=$out/$label.samples
+    hard_limit=$((seconds+25)) stall_limit=20 mem_floor=786432
+    temperatures
+    test "$ap_max" -ge 5000 && test "$ap_max" -le 70000 || exit 1
+    test "$battery" -lt 400 && test "$connector" -lt 45000 || exit 1
+    test "$(mem_kib MemAvailable)" -ge 1310720
+    power_guard "entry-$label" "$(uptime_s)" "$hard_limit"
+    tb-vdec-play kms hevc "$bundle/$clip" > "$play_log" 2>&1 &
+    player=$!
+    supervise
+    grep '^CAPS .*NV12' "$play_log" | grep -F 'width=(int)3840' | grep -F 'height=(int)2160' | grep -F 'framerate=(fraction)30/1'
+    awk -v frames="$((seconds*30))" -v rate_expected=30 -v duration="$seconds" \
+        -f "$bundle/check-play.awk" "$play_log" > "$out/$label.result"
+    cat "$out/$label.result"
+done
+sleep 5
+state=/sys/kernel/debug/mt6897-vcp/state
+grep '^users 0 up 0 ' "$state"
+for domain in vde0 vde1; do
+    grep -E "^[[:space:]]*$domain[[:space:]]+off" /sys/kernel/debug/pm_genpd/pm_genpd_summary
+done
+cmp "$out/boot-id" /proc/sys/kernel/random/boot_id
+echo 'PASS 4K30 KMS'

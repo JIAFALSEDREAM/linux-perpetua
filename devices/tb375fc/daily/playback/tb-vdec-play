@@ -1,0 +1,51 @@
+#!/bin/sh
+# The caller selects the verified container/codec pair. Keep the media path
+# outside the pipeline grammar by binding the file at a fixed name.
+set -eu
+usage() {
+    echo 'Usage: tb-vdec-play kms|wayland h264|hevc|vp9|av1 FILE' >&2
+    exit 2
+}
+[ "$#" -eq 3 ] || usage
+case $2 in
+    h264) decode='qtdemux ! h264parse ! v4l2h264dec' ;;
+    hevc) decode='qtdemux ! h265parse ! v4l2h265dec' ;;
+    vp9) decode='matroskademux ! vp9parse ! v4l2vp9dec' ;;
+    av1) decode='matroskademux ! av1parse ! v4l2av1dec' ;;
+    *) usage ;;
+esac
+case $1 in
+    kms) sink='video/x-raw,format=BGRx,width=2944,height=1840,pixel-aspect-ratio=1/1 ! kmssink driver-name=mediatek-dpu force-modesetting=true sync=true qos=false max-lateness=25000000' ;;
+    wayland) sink='video/x-raw,format=BGRx ! waylandsink fullscreen=true sync=true qos=false max-lateness=-1' ;;
+    *) usage ;;
+esac
+mode=$1
+clip=$(realpath "$3")
+test -f "$clip"
+# The first load requires an active native modeset. A later KMS client may
+# already have released that mode while the decoder remains registered.
+if [ ! -d /sys/module/mt6897_vdec ]; then tb-vdec-load; fi
+queue='queue max-size-buffers=3 max-size-bytes=0 max-size-time=0'
+transform='videoconvertscale method=nearest-neighbour n-threads=4'
+pipeline="filesrc location=/media ! $decode name=decoded output-io-mode=mmap capture-io-mode=mmap ! video/x-raw,format=NV12 ! $queue ! $transform ! $sink name=present"
+exec unshare -m --propagation private sh -eu -c '
+    root=/opt/tb-vdec
+    mount -o rbind /dev "$root/dev"
+    for dir in sys proc run; do mount --bind "/$dir" "$root/$dir"; done
+    mount -t tmpfs tmpfs "$root/tmp"
+    mount --bind "$2" "$root/media"
+    unset LD_PRELOAD LD_LIBRARY_PATH GST_PLUGIN_PATH GST_PLUGIN_PATH_1_0 GST_PLUGIN_SYSTEM_PATH GST_PLUGIN_SYSTEM_PATH_1_0
+    export HOME=/tmp GST_REGISTRY=/tmp/registry.bin TB_EXPECT_CONVERTER=stock
+    if [ "$1" = wayland ]; then
+        export XDG_RUNTIME_DIR=/run/tb375fc-graphics/session
+        if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+            for socket in "$XDG_RUNTIME_DIR"/wayland-*; do
+                [ -S "$socket" ] || continue
+                WAYLAND_DISPLAY=${socket##*/}
+                break
+            done
+        fi
+        export WAYLAND_DISPLAY=${WAYLAND_DISPLAY:?Sway display socket missing}
+    fi
+    exec chroot "$root" /usr/bin/tb-player plain "$3"
+' tb-vdec-play "$mode" "$clip" "$pipeline"

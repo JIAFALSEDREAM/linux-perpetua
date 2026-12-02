@@ -1,0 +1,17 @@
+--- a/sys/v4l2/gstv4l2videodec.c
++++ b/sys/v4l2/gstv4l2videodec.c
+@@ -1038,9 +1038,12 @@
+ 
+     gst_buffer_unref (codec_data);
+ 
+-    /* Only wait for source change if the formats supports it */
++    /* MT6897 reports the initial picture even when it cannot handle a
++     * resolution change after decoding has started. */
+     if (!GST_V4L2_IS_ACTIVE (self->v4l2capture) &&
+-        self->v4l2output->fmtdesc->flags & V4L2_FMT_FLAG_DYN_RESOLUTION) {
++        ((self->v4l2output->fmtdesc->flags & V4L2_FMT_FLAG_DYN_RESOLUTION) ||
++         (self->supports_source_change &&
++          g_str_equal (self->v4l2output->vcap.driver, "mt6897-vdec")))) {
+       gst_v4l2_object_unlock_stop (self->v4l2capture);
+       self->wait_for_source_change = TRUE;
+     }

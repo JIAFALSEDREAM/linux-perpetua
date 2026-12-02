@@ -1,0 +1,24 @@
+--- a/gst-libs/gst/video/video-converter.c
++++ b/gst-libs/gst/video/video-converter.c
+@@ -3012,6 +3012,21 @@
+   if (start_line < n_lines + convert->up_offset) {
+     start_line += convert->up_offset;
+     out_line += convert->up_offset;
++  } else if (!convert->identity_pack && n_lines == 2 &&
++      convert->up_offset == -1 &&
++      ((idx > 0 && convert->in_height == convert->out_height) ||
++          (convert->in_height > convert->out_height &&
++              GST_VIDEO_INFO_FORMAT (&convert->in_info) == GST_VIDEO_FORMAT_NV12 &&
++              GST_VIDEO_INFO_FORMAT (&convert->out_info) == GST_VIDEO_FORMAT_BGRx &&
++              GET_OPT_RESAMPLER_METHOD (convert) ==
++              GST_VIDEO_RESAMPLER_METHOD_NEAREST))) {
++    /* The private slice cache can start on an even line. Centered 4:2:0
++     * needs the previous row in that case, to keep the frame-wide phase.
++     * Nearest shrinking can also skip directly to an even row mid-slice. */
++    gint phase = (start_line - convert->up_offset) % n_lines;
++
++    start_line -= phase;
++    out_line -= phase;
+   }
+ 
+   /* get the lines needed for chroma upsample */
