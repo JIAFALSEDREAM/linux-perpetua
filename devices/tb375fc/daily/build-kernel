@@ -1,0 +1,27 @@
+#!/bin/bash
+# Run from the kernel source root. MINIRootfs is the original Alpine archive.
+set -euo pipefail
+out=$(realpath "${1:?output directory}")
+mini=$(realpath "${2:?Alpine 3.23.8 aarch64 minirootfs}")
+bringup=$(realpath "${3:?tb375fc-bringup directory}")
+export ARCH=arm64 LLVM=-19 LOCALVERSION=-daily KBUILD_BUILD_USER=perpetua KBUILD_BUILD_HOST=tb375fc
+export KBUILD_BUILD_TIMESTAMP='2026-12-02 00:00:00 UTC' KBUILD_BUILD_VERSION=1
+stage="$out/initramfs"
+obj="$out/kbuild"
+mkdir -p "$stage" "$obj"
+printf '%s  %s\n' 3f1bd6811370264cc363bb991ff15ac67621b239ea6e25ff2eb22af3d0641473 "$mini" | sha256sum -c -
+tar -xzf "$mini" -C "$stage" ./bin/busybox ./lib/ld-musl-aarch64.so.1
+list="$stage/initramfs.list"
+sed -e "s|/home/halo/gitRepo/denial/tb375fc-bringup|$bringup|g" \
+    -e "s|$bringup/stage3/firstboot/root/bin/busybox|$stage/bin/busybox|" \
+    "$bringup/stage3/ufs-root/initramfs.list" > "$list"
+cat >> "$list" <<LIST
+dir /lib 0755 0 0
+file /lib/ld-musl-aarch64.so.1 $stage/lib/ld-musl-aarch64.so.1 0755 0 0
+slink /lib/libc.musl-aarch64.so.1 ld-musl-aarch64.so.1 0777 0 0
+LIST
+devices/config tb375fc "$obj"
+scripts/config --file "$obj/.config" --set-str INITRAMFS_SOURCE "$list" -e INITRAMFS_COMPRESSION_GZIP -d INITRAMFS_PRESERVE_MTIME
+make O="$obj" olddefconfig
+make -j"${JOBS:-8}" O="$obj" Image modules dtbs
+devices/check tb375fc "$obj"

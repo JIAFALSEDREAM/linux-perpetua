@@ -17,7 +17,7 @@ bt=$bringup/stage4/bt-audio-I4Ppl7
 export BRINGUP="$bringup" PERPETUA_STATE="$state" APK=$bt/userspace/tools/apk.static
 gr=$w/src/devices/tb375fc/graphics
 bz=$w/src/devices/tb375fc/bluez
-git -C "$(git -C "$here" rev-parse --show-toplevel)" archive b94be32d6d858f1f2f02b7bea96cd20d809b69a8 devices/tb375fc/graphics devices/tb375fc/bluez | tar -x -C "$w/src"
+git -C "$(git -C "$here" rev-parse --show-toplevel)" archive HEAD devices/tb375fc/graphics devices/tb375fc/bluez | tar -x -C "$w/src"
 (cd "$bt/userspace" && sha256sum --quiet -c INPUTS.sha256)
 fetch() {
     if [[ -n ${ARCHIVES:-} && -f "$ARCHIVES/${2#"$w"/}" ]]; then

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Bind the media consumers after DSI modesetting so SPM can release its
+# boot-time domain references before the Bluetooth controller powers up.
+set -eu
+vcp=/proc/device-tree/soc/vcp@1ea00000/status
+if [ -r "$vcp" ] && [ "$(tr -d '\000' < "$vcp")" = okay ]; then
+    for retry in $(seq 1 60); do
+        for connector in /sys/class/drm/card*-DSI-*; do
+            if [ -r "$connector/enabled" ] && [ "$(cat "$connector/enabled")" = enabled ]; then
+                tb-vdec-load || echo "Could not bind multimedia devices" >&2
+                break 2
+            fi
+        done
+        sleep 0.5
+    done
+fi
+insmod /lib/tb-modules/btmtkbeif.ko
+exec /usr/libexec/tb375fc/bluetooth-up

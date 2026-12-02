@@ -4,7 +4,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(realpath "${1:?usage: verify ROOT [SQUASHFS]}")
 qemu=${QEMU_AARCH64:-qemu-aarch64}
-run() { "$qemu" -L "$root" "$root/$1" "${@:2}"; }
+run() { "$qemu" -U LD_LIBRARY_PATH -L "$root" "$root/$1" "${@:2}"; }
 (
     cd "$root"
     sha256sum --quiet -c "$here/overlay.sha256"

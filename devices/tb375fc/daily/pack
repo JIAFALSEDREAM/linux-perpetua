@@ -1,0 +1,19 @@
+#!/bin/bash
+# Pack a fresh staged Alpine tree, the playback overlay and matching kbuild.
+set -euo pipefail
+out=$(realpath "${1:?output}")
+bringup=$(realpath "${2:?tb375fc-bringup}")
+key=$(realpath "${3:?AVB signing key}")
+here=$(cd "$(dirname "$0")" && pwd)
+root="$out/rootfs"
+test -x "$root/sbin/tb-init"
+test -x "$out/playback/overlay/usr/bin/tb-vdec-play"
+cp -a "$out/playback/overlay/." "$root/"
+python3 "$here/stage-modules.py" "$out/kbuild" "$root"
+install -Dm755 "$here/../vdec/tb-vdec-load" "$root/usr/bin/tb-vdec-load"
+mkdir -p "$out/package"
+mksquashfs "$root" "$out/package/root.squashfs" -noappend -no-progress -processors 4 \
+    -all-root -comp xz -b 1M -mkfs-time 1794952800 -all-time 1794952800 \
+    -pseudo-override -pf "$here/rootfs/squashfs.pseudo"
+"$bringup/stage3/usb-firstboot/pack.sh" "$out/kbuild/arch/arm64/boot/Image" "$key" "$out/package" "$out/package/root.squashfs"
+(cd "$out/package" && sha256sum boot.img root.squashfs > SHA256SUMS)

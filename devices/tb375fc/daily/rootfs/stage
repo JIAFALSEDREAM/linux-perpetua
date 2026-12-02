@@ -43,11 +43,12 @@ assert text.count(old) == 1
 Path(sys.argv[2]).write_text(text.replace(old, '''    (
         sh /etc/tb-modules > /run/modules.log 2>&1
         /usr/libexec/tb375fc/sound-up > /run/sound.log 2>&1 &
-        /usr/libexec/tb375fc/bluetooth-up > /run/bluetooth.log 2>&1
+        /usr/libexec/tb375fc/start-bluetooth > /run/bluetooth.log 2>&1
         wait
     ) &'''))
 PY
 chmod 755 "$stage/sbin/tb-init"
+install -Dm755 "$here/../start-bluetooth" "$stage/usr/libexec/tb375fc/start-bluetooth"
 # The upstream staging recipe checks for panthor.ko from a prepopulated
 # root. The final packer owns modules, and validates them after this stage.
 sed '/^test -r "\$root\/lib\/tb-modules\/panthor\.ko"$/d' "$gr/stage-root.sh" > "$gr/stage-userland.sh"

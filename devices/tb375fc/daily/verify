@@ -1,0 +1,31 @@
+#!/bin/bash
+# Verify the signed bytes with a real 082 handoff and boot them from a GPT guest.
+set -euo pipefail
+out=$(realpath "${1:?output}")
+bringup=$(realpath "${2:?bringup directory}")
+key=$(realpath "${3:?AVB key}")
+state=${PERPETUA_STATE:-$HOME/.local/state/perpetua}
+runner="$state/tb375fc-mt6897-vdec/qemu-root-test.py"
+image="$out/package/boot.img"
+obj="$out/kbuild"
+dt="$obj/arch/arm64/boot/dts/mediatek/mt6897-lenovo-tb375fc"
+mkdir -p "$out/verify"
+(cd "$out/package" && sha256sum -c SHA256SUMS)
+avbtool verify_image --image "$image" --key "$key"
+test "$(stat -c %s "$image")" = 67108864
+cmp -i 0:25165824 -n "$(stat -c %s "$out/package/root.squashfs")" "$out/package/root.squashfs" "$image"
+end=$(printf '0x%x' $((0x40010000 + $(stat -c %s "$obj/arch/arm64/boot/Image"))))
+devices/handoff/test "$dt.dtb" "$bringup/evidence/stock-Jfehrt/stock.fdt" 0x40010000 "$end" "$out/verify/handoff.dtb"
+test "$(fdtget "$out/verify/handoff.dtb" /soc/vcp@1ea00000 status)" = okay
+test "$(fdtget "$dt.dtb" /soc/mmc@11240000 status)" = disabled
+test "$(fdtget "$dt-microsd.dtb" /soc/mmc@11240000 status)" = okay
+test "$(fdtget "$dt.dtb" /soc/usb@11201000 dr_mode)" = peripheral
+test "$(fdtget "$dt-usb2-otg.dtb" /soc/usb@11201000 dr_mode)" = otg
+test "$(fdtget "$dt-usb3-device.dtb" /soc/usb@11201000 maximum-speed)" = super-speed
+vm() {
+    python3 "$runner" "$out/verify/$1" "$image" "$out/logs/qemu-$1.log" "$2"
+}
+vm boot 'set -e; grep -q /sbin/tb-init /proc/1/cmdline; test "$(uname -r)" = 7.3.0-daily; grep "^/dev/loop0 / squashfs ro," /proc/mounts; grep -x PARTNAME=boot_a /sys/class/block/vda1/uevent; test "$(cat /sys/block/loop0/loop/offset)" = 25165824; test "$(cat /etc/alpine-release)" = 3.23.8; test "$(/usr/lib/bluetooth/bluetoothd --version)" = 5.85; test -x /usr/bin/tb-vdec-play; while read -r path; do insmod "$path"; done </etc/tb-vdec-module-list; test -d /sys/module/mt6897_vdec'
+vm desktop 'set -e; r=/run/headless; install -d -m700 -o graphics -g graphics "$r"; mkdir -p /dev/shm; mount -t tmpfs tmpfs /dev/shm; chmod 1777 /dev/shm; XDG_RUNTIME_DIR="$r" WLR_BACKENDS=headless WLR_RENDERER=pixman su -s /bin/sh graphics -c "exec sway -c /etc/tb375fc/sway.conf" >/tmp/sway.log 2>&1 & for i in $(seq 1 30); do set -- "$r"/sway-ipc.*.sock; if test -S "$1" && swaymsg -s "$1" -t get_tree -r | jq -e "any(recurse(.nodes[], .floating_nodes[]); .app_id == \"foot\")"; then exit 0; fi; sleep 1; done; cat /tmp/sway.log; exit 1'
+cmp "$out/verify/boot/Image" "$obj/arch/arm64/boot/Image"
+cmp -i 0:1048576 -n 67108864 "$image" "$out/verify/boot/disk.img"
