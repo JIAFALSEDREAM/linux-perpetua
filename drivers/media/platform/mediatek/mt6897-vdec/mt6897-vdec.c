@@ -1415,7 +1415,6 @@ static int vdec_enum_fmt_out(struct file *file, void *priv, struct v4l2_fmtdesc 
 	if (f->index >= ARRAY_SIZE(vdec_codecs))
 		return -EINVAL;
 	f->pixelformat = vdec_codecs[f->index].fourcc;
-	f->flags = V4L2_FMT_FLAG_DYN_RESOLUTION;
 	return 0;
 }
 
